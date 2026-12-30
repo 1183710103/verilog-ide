@@ -6,6 +6,7 @@ export function symbolKind(part: Part) {
   const name = part.type.toLowerCase().replace(/^\$_?|_$/g, '');
   if (/^(logic_|reduce_)?(and|or|xor|xnor|nand|nor|not|buf|andnot|ornot)$/.test(name)) return name.replace(/^(logic_|reduce_)/, '');
   if (/^(?:[pbn]?mux|bwmux|mux\d+)$/.test(name)) return 'mux';
+  if (name === 'demux') return 'demux';
   if (/^(?:tri?buf|tbuf)$/.test(name)) return 'tribuf';
   if (/dff|latch|^sr(?:_|$)/.test(name)) return 'register';
   return 'block';
@@ -13,6 +14,7 @@ export function symbolKind(part: Part) {
 
 export const gateKinds = new Set(['and', 'nand', 'or', 'nor', 'xor', 'xnor', 'not', 'buf', 'andnot', 'ornot']);
 export const outputInvertedGates = new Set(['not', 'nand', 'nor', 'xnor']);
+export const isSelector = (kind: string) => kind === 'mux' || kind === 'demux';
 
 export function symbolShape(kind: string, w: number, h: number) {
   const middle = h / 2;
@@ -20,7 +22,7 @@ export function symbolShape(kind: string, w: number, h: number) {
   const top = 4;
   const bottom = h - 4;
   const inverted = outputInvertedGates.has(kind);
-  const tip = w - 8;
+  const tip = w - (kind === 'demux' ? 9 : 8);
   let body: string | undefined;
   let extra: string | undefined;
   let inputAt = (_y: number) => left;
@@ -41,10 +43,14 @@ export function symbolShape(kind: string, w: number, h: number) {
   } else if (['not', 'buf', 'tribuf'].includes(kind)) {
     body = `M ${left} ${top} L ${tip} ${middle} L ${left} ${bottom} Z`;
     roofAt = x => top + (middle - top) * (x - left) / (tip - left);
-  } else if (kind === 'mux') {
-    body = `M 9 3 L ${w - 8} 15 V ${h - 15} L 9 ${h - 3} Z`;
-    inputAt = () => 9;
-    roofAt = x => 3 + 12 * (x - 9) / (w - 17);
+  } else if (isSelector(kind)) {
+    const reversed = kind === 'demux';
+    const start = reversed ? 8 : 9;
+    const inputY = reversed ? 15 : 3;
+    const outputY = reversed ? 3 : 15;
+    body = `M ${start} ${inputY} L ${tip} ${outputY} V ${h - outputY} L ${start} ${h - inputY} Z`;
+    inputAt = () => start;
+    roofAt = x => inputY + (outputY - inputY) * (x - start) / (tip - start);
   } else if (['input', 'clock', 'output', 'inout'].includes(kind)) {
     const hasRight = kind !== 'output';
     const hasLeft = kind === 'output' || kind === 'inout';

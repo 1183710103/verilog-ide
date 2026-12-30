@@ -209,25 +209,25 @@ export function netsForScope(scope: Scope, signals: Signal[]): WireNet[] {
   });
 }
 
-function muxCandidates(part: Part): Part {
-  const packed = part.type === '$bmux' ? 'A' : part.type === '$pmux' ? 'B' : undefined;
+function selectorPins(part: Part): Part {
+  const packed = part.type === '$bmux' ? 'A' : part.type === '$pmux' ? 'B' : part.type === '$demux' ? 'Y' : undefined;
   if (!packed) return part;
-  const input = part.pins.find(pin => pin.name === packed);
-  const width = part.pins.find(pin => pin.name === 'Y')?.bits.length;
-  if (!input || !width || input.bits.length % width) return part;
+  const bus = part.pins.find(pin => pin.name === packed);
+  const width = part.pins.find(pin => pin.name === (packed === 'Y' ? 'A' : 'Y'))?.bits.length;
+  if (!bus || !width || bus.bits.length % width) return part;
   const candidates: Pin[] = [];
-  for (let start = 0; start < input.bits.length; start += width) {
-    candidates.push({ ...input, modelPin: input.name,
-      name: (packed === 'A' ? 'D' : 'B') + start / width,
-      bits: input.bits.slice(start, start + width), localBits: input.localBits?.slice(start, start + width) });
+  for (let start = 0; start < bus.bits.length; start += width) {
+    candidates.push({ ...bus, modelPin: bus.name,
+      name: (packed === 'A' ? 'D' : packed) + start / width,
+      bits: bus.bits.slice(start, start + width), localBits: bus.localBits?.slice(start, start + width) });
   }
-  return { ...part, pins: part.pins.flatMap(pin => pin === input ? candidates : [pin]) };
+  return { ...part, pins: part.pins.flatMap(pin => pin === bus ? candidates : [pin]) };
 }
 
 // Only the drawing introduces candidate pins and adapters. Their input and
 // output nets stay separate even when they use the same simulation bits.
 export function diagramConnections(scope: Scope, signals: Signal[]) {
-  scope = { ...scope, parts: scope.parts.map(muxCandidates) };
+  scope = { ...scope, parts: scope.parts.map(selectorPins) };
   const slices = netsForScope(scope, signals);
   const parts = [...scope.parts];
   const trunks: WireNet[] = [];

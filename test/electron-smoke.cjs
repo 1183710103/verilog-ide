@@ -1594,6 +1594,12 @@ app.whenReady().then(async () => {
        wire [3:0][7:0] data = {d3, d2, d1, d0};
        assign y = data[sel];
      endmodule
+     module binary_route(input [7:0] a, input [1:0] sel, output logic [3:0][7:0] y);
+       always_comb begin
+         y = '0;
+         y[sel] = a;
+       end
+     endmodule
      module feedback_loop(input a, b, output y);
        wire w;
        assign w = y ^ a;
@@ -1649,7 +1655,7 @@ app.whenReady().then(async () => {
   console.log('OK bus value follows the X and Z legend across propagation delay');
   async function checkSymbolBounds(kind) {
     const geometry = await evaluate(`[...document.querySelectorAll('.schematic-node.${kind}')].map(body => {
-      const labels = [...body.parentNode.querySelectorAll('.${kind === 'mux' ? 'mux-caption' : 'tribuf-label'}')];
+      const labels = [...body.parentNode.querySelectorAll('.${kind === 'tribuf' ? 'tribuf-label' : 'mux-caption'}')];
       const matrix = body.transform.baseVal.consolidate().matrix;
       const inverse = matrix.inverse();
       const boxes = labels.map(l => l.getBBox());
@@ -1693,7 +1699,7 @@ app.whenReady().then(async () => {
   await checkSymbolBounds('tribuf');
   const topControl = `(() => {
     ${symbolPins}
-    return [...document.querySelectorAll('.schematic-node.mux, .schematic-node.tribuf')].every(body => {
+    return [...document.querySelectorAll('.schematic-node.mux, .schematic-node.demux, .schematic-node.tribuf')].every(body => {
       const controls = [...body.parentNode.querySelectorAll('.control-caption')];
       const pins = symbolPins(body.parentNode);
       const inverse = body.transform.baseVal.consolidate().matrix.inverse();
@@ -1816,6 +1822,22 @@ app.whenReady().then(async () => {
   assert.deepEqual(await evaluate(`[...document.querySelector('.schematic-node.mux').parentElement.querySelectorAll('.mux-caption')]
     .map(label => label.firstChild.textContent).filter(name => /^D[0-3]$/.test(name))`), ['D0','D1','D2','D3']);
   await checkWires('binary-select mux with a vertical control');
+  await click('settings');
+  await evaluate("document.getElementById('top').value='binary_route'; document.getElementById('settings-save').click()");
+  await buildMode('rtl');
+  await wait("document.querySelector('#schematic svg[aria-label=binary_route] .schematic-node.demux')", 'binary demultiplexer');
+  assert(await evaluate(topControl));
+  assert(await evaluate(`(() => {
+    const body = document.querySelector('.schematic-node.demux');
+    const box = body.getBBox();
+    const labels = [...body.parentNode.querySelectorAll('.mux-caption')].map(label => label.firstChild.textContent);
+    return body.isPointInFill(new DOMPoint(box.x + box.width - 1, box.y + 2))
+      && !body.isPointInFill(new DOMPoint(box.x + 1, box.y + 2))
+      && body.parentNode.querySelector('.control-caption').firstChild.textContent === 'S'
+      && labels.filter(name => name.startsWith('Y')).join(',') === 'Y0,Y1,Y2,Y3';
+  })()`), 'DEMUX widens toward its numbered output pins');
+  await checkSymbolBounds('demux');
+  await checkWires('demux with a vertical control');
   await click('settings');
   await evaluate("document.getElementById('top').value='feedback_loop'; document.getElementById('settings-save').click()");
   await buildMode('rtl');

@@ -8,7 +8,7 @@ import type { Box, Point, Route, Terminal } from './routing';
 import type { LayoutRequest, LayoutResult } from './layout-worker';
 import { diagramConnections, diagramFeedthroughs } from './schematic-nets';
 import type { WireNet } from './schematic-nets';
-import { gateKinds, outputInvertedGates, symbolKind, symbolShape } from './symbols';
+import { gateKinds, isSelector, outputInvertedGates, symbolKind, symbolShape } from './symbols';
 import type { CriticalPath } from './critical-path';
 import { routeBranch, routePaths } from './routing';
 
@@ -44,7 +44,7 @@ const isAdapter = (part: Part) => part.type === '@join' || part.type === '@split
 const partTitle = (part: Part) => part.signal || part.child || isAdapter(part) ? part.name : part.type.replace(/^\$_?/, '').replace(/_$/, '').toUpperCase();
 const pinSide = (kind: string, pin: Part['pins'][number]): Terminal['side'] => {
   if (pin.direction === 'output') return 'right';
-  if (kind === 'mux' && /^[STUV]$/.test(pin.name) || kind === 'tribuf' && /^(EN|E)$/.test(pin.name)) return 'top';
+  if (isSelector(kind) && /^[STUV]$/.test(pin.name) || kind === 'tribuf' && /^(EN|E)$/.test(pin.name)) return 'top';
   return 'left';
 };
 const elkSide = { left: 'WEST', right: 'EAST', top: 'NORTH', bottom: 'SOUTH' };
@@ -115,17 +115,22 @@ function layoutNodes(parts: Part[], nets: WireNet[], portWidths: Map<string, num
     });
     const count = Math.max(sides.left.length, sides.right.length);
     const adapter = isAdapter(part);
-    const slots = count > 12 && !adapter && kind !== 'mux' ? 1 : 2;
+    const selector = isSelector(kind);
+    const slots = count > 12 && !adapter && !selector ? 1 : 2;
     const header = !adapter && !part.signal && !gateKinds.has(kind) && kind !== 'tribuf';
-    const titleRows = kind === 'mux' ? 3 : 0;
+    const titleRows = selector ? 3 : 0;
     const height = Math.max(header ? 8 : 6, (header ? 6 : 4) + slots * (count - 1)) + titleRows;
     const labelWidth = (side: Terminal['side'], caption: (port: Pick<Slot, 'pin' | 'net'>) => string) =>
       sides[side].reduce((max, port) => Math.max(max, measure.measureText(caption(port)).width), 0);
     const adapterSpace = (side: Terminal['side']) => Math.ceil((12 + labelWidth(side, ({ pin }) => pin.name)) / grid);
     const barX = adapter ? adapterSpace('left') : undefined;
     const titleWidth = Math.max(7, Math.min(17, Math.ceil((partTitle(part).length * 7 + 22) / grid)));
+    // Leave room between a constant data caption and numbered DEMUX outputs.
+    const demuxWidth = kind === 'demux' ? Math.ceil((labelWidth('left', port => short(pinCaption(port), 4))
+      + labelWidth('right', ({ pin }) => pin.name) + 2 * 12 + grid) / grid) : 0;
     const width = barX !== undefined ? barX + adapterSpace('right') : portWidths.get(part.id) ?? (kind === 'tribuf' ? Math.ceil(triBufferWidth / grid)
-      : gateKinds.has(kind) ? gateWidth + (outputInvertedGates.has(kind) ? Math.ceil(2 * bubbleRadius / grid) : 0) : kind === 'mux' ? Math.max(7, 2 * Math.max(sides.top.length, sides.bottom.length) + 3,
+      : gateKinds.has(kind) ? gateWidth + (outputInvertedGates.has(kind) ? Math.ceil(2 * bubbleRadius / grid) : 0) : selector ? Math.max(7, 2 * Math.max(sides.top.length, sides.bottom.length) + 3,
+        demuxWidth,
         Math.ceil((partTitle(part).length * 7 + 22) / grid))
       : kind === 'module' ? Math.max(titleWidth, Math.ceil((pinLabelInset.left + labelWidth('left', pinCaption)
         + grid + labelWidth('right', pinCaption) + pinLabelInset.right) / grid))
@@ -448,8 +453,9 @@ export class Schematic {
     title.textContent = signal ? `${part.name} · ${signal.width} bit` : `${this.displayPartName(part)}\n${part.type}`;
     const gate = gateKinds.has(kind);
     // Keep terminals on the integer routing grid; scale the artwork exactly.
-    const sx = gate ? 1.5 : kind === 'mux' ? .75 : 1;
-    const baseWidth = gate ? px(gateWidth) / sx : kind === 'tribuf' ? triBufferWidth : kind === 'mux' ? (width - 2) / sx : width;
+    const selector = isSelector(kind);
+    const sx = gate ? 1.5 : selector ? .75 : 1;
+    const baseWidth = gate ? px(gateWidth) / sx : kind === 'tribuf' ? triBufferWidth : selector ? (width - 2) / sx : width;
     const inset = gate ? 0 : (width - baseWidth * sx) / 2;
     const localX = (x: number) => inset + x * sx;
     const transform = `translate(${inset} 0) scale(${sx} 1)`;
@@ -473,7 +479,7 @@ export class Schematic {
       group.append(label);
       return label;
     };
-    if (kind === 'mux') {
+    if (selector) {
       display(partTitle(part), { x: width / 2, y: 28 }, 'schematic-text mux-caption', 'middle');
     } else if (bar === undefined && !gate && kind !== 'tribuf') {
       const outputs = kind === 'register' ? ports.filter(port => port.pin.direction === 'output') : [];
@@ -526,14 +532,16 @@ export class Schematic {
       } else if (vertical) {
         const side = at.side === 'top' ? 1 : -1;
         const caption = pinCaption(slot);
-        const visible = display(pin.name, { x: x + 4, y: (y + edgeY) / 2 + 4 * side }, 'schematic-label control-caption');
+        // The DEMUX roof slopes up toward the control label.
+        const baseline = (y + edgeY) / 2 + (kind === 'demux' ? 1 : 4) * side;
+        const visible = display(pin.name, { x: x + 4, y: baseline }, 'schematic-label control-caption');
         if (caption !== pin.name) {
           const detail = svg('title'); detail.textContent = caption; visible.append(detail);
         }
-      } else if (kind === 'tribuf' || kind === 'mux') {
+      } else if (kind === 'tribuf' || selector) {
         const caption = pinCaption(slot);
         let label: SVGTextElement;
-        if (kind === 'mux') {
+        if (selector) {
           label = display(right ? pin.name : short(caption, 4), { x: right ? end - 4 : end + 4, y: y + 4 },
             'schematic-label mux-caption', right ? 'end' : 'start');
         } else {
