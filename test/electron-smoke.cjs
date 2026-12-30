@@ -1839,6 +1839,33 @@ app.whenReady().then(async () => {
   await checkSymbolBounds('demux');
   await checkWires('demux with a vertical control');
   await click('settings');
+  const previousScript = await scriptText();
+  await editField('top', 'memory_test');
+  await editField('yosys-script', 'read_slang -F inputs.f\nhierarchy -check -auto-top\nproc\nwrite_json source.json\nmemory_collect\nopt_clean\nwrite_json design.json');
+  await click('settings-save');
+  await buildMode('rtl');
+  await wait("document.querySelectorAll('#schematic svg[aria-label=memory_test] .schematic-node.memory').length === 3", 'native RAM and ROM');
+  assert(await evaluate(`[...document.querySelectorAll('.schematic-node.memory')].every(body => {
+    const title = body.parentNode.querySelector('.schematic-text').getBBox();
+    const labels = [...body.parentNode.querySelectorAll('.schematic-label')].map(label => label.getBBox());
+    return title.x + title.width < body.getBBox().width - 14 && labels.every((box, i) =>
+      box.y > 22 && labels.slice(i + 1).every(other => box.x + box.width < other.x || other.x + other.width < box.x ||
+        box.y + box.height < other.y || other.y + other.height < box.y));
+  })`), 'memory pin labels and header do not overlap');
+  await checkWires('native RAM and ROM');
+  await click('show-memory');
+  await evaluate("document.querySelector('#memory-pane button[title=ram]').click()");
+  const nativeWord = "document.querySelector('#memory-editor [data-index=\"0\"]')?.textContent";
+  await wait(nativeWord + " === '07'", 'native RAM initial value');
+  await click('mem-edit');
+  await wait("document.querySelector('#memory-change').open", 'native RAM editor');
+  await evaluate("document.querySelector('#memory-change textarea').value='2A';document.querySelector('#memory-change .primary').click()");
+  await wait(nativeWord + " === '2A'", 'native RAM deposit');
+  await click('mem-undo');
+  await wait(nativeWord + " === '07'", 'undo native RAM deposit');
+  await click('mem-close');
+  await click('settings');
+  await editField('yosys-script', previousScript);
   await evaluate("document.getElementById('top').value='feedback_loop'; document.getElementById('settings-save').click()");
   await buildMode('rtl');
   await wait("document.querySelector('#schematic svg[aria-label=feedback_loop]')", 'combinational feedback schematic');

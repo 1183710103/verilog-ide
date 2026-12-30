@@ -22,7 +22,7 @@ import { optimizeLayout, refineLayout, spaceWireLabels } from '../src/optimize-l
 import type { Route, Terminal } from '../src/routing';
 import { defaultDelay } from '../src/simulation';
 import { criticalPath } from '../src/critical-path';
-import { symbolShape } from '../src/symbols';
+import { symbolKind, symbolShape } from '../src/symbols';
 import { routeBranch } from '../src/routing';
 import type { BuildOptions, Source } from '../src/protocol';
 
@@ -710,6 +710,290 @@ await test('relative defaults increase with logic depth', () => {
   assert(defaultDelay('$_MUX_') < defaultDelay('$bmux'));
   assert(defaultDelay('$add') < defaultDelay('$mul'));
   assert(defaultDelay('$mul') < defaultDelay('$div'));
+});
+
+await test('all 41 additional cell types have a schematic symbol and relative delay', () => {
+  const types = new Set<string>();
+  function check(type: string, kind: string, delay: number) {
+    types.add(type);
+    assert.equal(symbolKind({ id: type, name: type, type, pins: [] }), kind, type);
+    if (kind !== 'register') assert(symbolShape(kind, 120, 96).body, type);
+    assert.equal(defaultDelay(type), delay, type);
+  }
+  for (const name of ['barrier', 'future_ff']) check('$' + name, name, 1);
+  for (const name of ['fa', 'bweqx', 'lut']) check('$' + name, name, 3);
+  for (const name of ['alu', 'lcu', 'sop', 'fsm']) check('$' + name, name, 4);
+  for (const suffix of ['', '_v2']) {
+    check('$macc' + suffix, 'macc', 8);
+    check('$mem' + suffix, 'memory', 5);
+    check('$memrd' + suffix, 'memory', 5);
+    check('$memwr' + suffix, 'memory', 2);
+    check('$meminit' + suffix, 'memory', 0);
+  }
+  check('$bwmux', 'mux', 5);
+  for (const n of [4, 8, 16]) check('$_MUX' + n + '_', 'mux', 2 + Math.log2(n));
+  for (const type of ['$ff', '$_FF_']) check(type, 'register', 2);
+  for (const a of 'PN') for (const b of 'PN') {
+    check('$_SR_' + a + b + '_', 'register', 2);
+    check('$_ALDFF_' + a + b + '_', 'register', 3);
+    for (const e of 'PN') check('$_ALDFFE_' + a + b + e + '_', 'register', 3);
+  }
+  assert.equal(types.size, 41);
+});
+
+function cellModel(type: string, width: number, parameters: Record<string, string> = {}) {
+  const evaluate = makeCell({ id: type, name: type, type, parameters, pins: ['Y', 'Q'].map(name =>
+    ({ name, direction: 'output', bits: Array(width).fill(0) })) });
+  const memory = {};
+  return (pins: Record<string, string>) => {
+    const result = evaluate(name => [...(pins[name] ?? '')].reverse() as Vector, memory);
+    return Object.fromEntries(Object.entries(result).map(([pin, data]) => [pin, data.toReversed().join('')]));
+  };
+}
+
+await test('word-level logic, carries, accumulator formats and four-state indexing', () => {
+  for (const type of ['$barrier', '$future_ff']) assert.equal(cellModel(type, 3)({ A: 'z1x' }).Y, 'z1x');
+  assert.equal(cellModel('$bweqx', 4)({ A: 'xz10', B: 'xx00' }).Y, '1001');
+  assert.equal(cellModel('$bwmux', 4)({ A: '1101', B: '0100', S: 'xz10' }).Y, 'x101');
+  assert.equal(cellModel('$lut', 1, { LUT: '1100' })({ A: '1z' }).Y, '1');
+  assert.equal(cellModel('$lut', 1, { LUT: '0110' })({ A: 'x1' }).Y, 'x');
+  const sop = cellModel('$sop', 1, { TABLE: '10010110', DEPTH: '10' });
+  for (const a of ['00','01','10','11']) assert.equal(sop({ A: a }).Y, a[0] === a[1] ? '0' : '1');
+  assert.deepEqual(cellModel('$fa', 3)({ A: '101', B: '1x0', C: '111' }), { X: '1x1', Y: '1x0' });
+  assert.equal(cellModel('$lcu', 4)({ P: '1011', G: '0100', CI: '0' }).CO, '1100');
+  const alu = cellModel('$alu', 4);
+  assert.deepEqual(alu({ A: '0101', B: '11', CI: '1', BI: '1' }), { X: '1001', Y: '0010', CO: '1101' });
+  assert.deepEqual(alu({ A: '0101', B: 'x1', CI: '0', BI: '0' }), { X: '01x0', Y: 'xxxx', CO: 'xxxx' });
+  // CONFIG packs a signed 3 x 3 product, plus two unsigned one-bit addends.
+  const old = cellModel('$macc', 8, { CONFIG: '1111010010', CONFIG_WIDTH: '1010' });
+  assert.equal(old({ A: '011110', B: '11' }).Y, '11111100');
+  const mac = cellModel('$macc_v2', 8, { NPRODUCTS: '1', NADDENDS: '1',
+    A_WIDTHS: '0000000000000011', B_WIDTHS: '0000000000000011', C_WIDTHS: '0000000000000100',
+    A_SIGNED: '1', B_SIGNED: '1', C_SIGNED: '0', PRODUCT_NEGATED: '0', ADDEND_NEGATED: '1' });
+  assert.equal(mac({ A: '110', B: '011', C: '0001' }).Y, '11111001');
+  assert.equal(mac({ A: '11z', B: '011', C: '0001' }).Y, 'xxxxxxxx');
+});
+
+await test('Yosys alumacc and maccmap preserve signed products, subtraction and carry propagation', async () => {
+  const rtl = source(`module top(input signed [3:0] a,b,c, output signed [9:0] y);
+    assign y = a*b - b*c + a;
+  endmodule`);
+  for (const mapped of [false, true]) {
+    const result = await hdlJob([rtl], { ...options, optimize: false, observe: false,
+      extraCommands: mapped ? ['alumacc', 'maccmap'] : ['alumacc'] }, false);
+    assert(result.ok && result.netlist, result.log);
+    const design = compile(result.netlist, 'top');
+    assert(design.cells.some(part => mapped ? part.type === '$fa' : part.type.startsWith('$macc')));
+    const sim = new Simulation(design, { end: 64, period: 10 });
+    sim.setDelays(Object.fromEntries(design.cells.map(c => [c.type, 0])));
+    const [a, b, c, y] = ['a', 'b', 'c', 'y'].map(name => design.signals.find(s => s.name === name)!);
+    let time = 0;
+    for (const x of [-8, -1, 0, 7]) for (const z of [-8, -3, 1, 7]) for (const w of [-7, -1, 0, 6]) {
+      sim.edit(a.id, time, parseValue(String(x), 4, 'int'), 'end');
+      sim.edit(b.id, time, parseValue(String(z), 4, 'int'), 'end');
+      sim.edit(c.id, time, parseValue(String(w), 4, 'int'), 'end');
+      sim.advance(time);
+      assert.equal(formatValue(sim.value(y.bits!, time), 'int'), String(x * z - z * w + x));
+      time++;
+    }
+  }
+});
+
+await test('all wide gate muxes, SR polarities and asynchronous load gate variants', () => {
+  for (const count of [4, 8, 16]) {
+    const mux = cellModel('$_MUX' + count + '_', 1);
+    for (let i = 0; i < count; i++) {
+      const pins: Record<string, string> = {};
+      for (let j = 0; j < count; j++) pins['ABCDEFGHIJKLMNOP'[j]] = i === j ? '1' : '0';
+      for (let bit = 0; bit < Math.log2(count); bit++) pins['STUV'[bit]] = String(i >> bit & 1);
+      assert.equal(mux(pins).Y, '1');
+      assert.equal(mux({ ...pins, S: 'z' }).Y, 'x');
+    }
+  }
+  const level = (p: string, on: boolean) => (p === 'P') === on ? '1' : '0';
+  for (const a of 'PN') for (const b of 'PN') {
+    const sr = cellModel('$_SR_' + a + b + '_', 1);
+    assert.equal(sr({ S: level(a, true), R: level(b, false) }).Q, '1');
+    assert.equal(sr({ S: level(a, false), R: level(b, false) }).Q, '1');
+    assert.equal(sr({ S: level(a, true), R: level(b, true) }).Q, '0');
+    for (const en of ['', 'P', 'N']) {
+      const ff = cellModel((en ? '$_ALDFFE_' : '$_ALDFF_') + a + b + en + '_', 1);
+      const pins = { C: level(a, false), L: level(b, true), E: level(en, false), AD: '1', D: '0' };
+      assert.equal(ff(pins).Q, '1');
+      pins.AD = '0';
+      assert.equal(ff(pins).Q, '1');
+      pins.L = level(b, false);
+      ff(pins);
+      assert.equal(ff({ ...pins, C: level(a, true) }).Q, en ? '1' : '0');
+      ff(pins);
+      assert.equal(ff({ ...pins, C: level(a, true), E: level(en, true) }).Q, '0');
+    }
+  }
+});
+
+await test('implicit global FF stages sample simultaneously and rewind with delayed outputs', () => {
+  const design = compile({ modules: { top: {
+    ports: { d: { direction: 'input', bits: [2] }, y: { direction: 'output', bits: [4] } }, netnames: {},
+    cells: Object.fromEntries(['$ff', '$_FF_'].map((type, i) => [type, { type, parameters: {},
+      port_directions: { D: 'input', Q: 'output' }, connections: { D: [2 + i], Q: [3 + i] } }])),
+  } } }, 'top');
+  const sim = new Simulation(design, { end: 70, period: 10 });
+  sim.setDelays({ $ff: 0, '$_FF_': 0 });
+  const [d, y] = design.signals;
+  sim.edit(d.id, 32, ['1'], 'step');
+  sim.advance(70);
+  assert.deepEqual([1, 2, 33, 34, 35].map(t => sim.value(y.bits!, t)[0]), ['x','0','0','1','0']);
+  sim.edit(d.id, 32, ['0'], 'end');
+  sim.advance(70);
+  assert.equal(sim.value(y.bits!, 34)[0], '0');
+  sim.setDelays({});
+  sim.edit(d.id, 32, ['1'], 'step');
+  sim.advance(70);
+  assert.equal(sim.value(y.bits!, 38)[0], '1');
+});
+
+await test('unmapped FSM table handles one-hot wildcards, async reset and input-dependent transitions', async () => {
+  const rtl = source(`module top(input clk,rst,go,output flag);
+    (* fsm_encoding = "auto" *) reg [2:0] state;
+    always @(posedge clk or posedge rst)
+      if(rst) state<=0; else case(state)
+        0: if(go) state<=1;
+        1: state<=2;
+        2: if(go) state<=0;
+        default: state<=0;
+      endcase
+    assign flag=state==2;
+  endmodule`);
+  const result = await hdlJob([rtl], { ...options, observe: false, optimize: false,
+    extraCommands: ['opt -nodffe -nosdff', 'fsm -nomap'] }, false);
+  assert(result.ok && result.netlist, result.log);
+  const design = compile(result.netlist, 'top');
+  assert(design.cells.some(c => c.type === '$fsm'));
+  const sim = new Simulation(design, { end: 50, period: 10 });
+  sim.setDelays(Object.fromEntries(design.cells.map(c => [c.type, 0])));
+  const signal = (name: string) => design.signals.find(s => s.name === name)!;
+  sim.edit(signal('rst').id, 0, ['1'], 'step');
+  sim.edit(signal('go').id, 4, ['1'], 'end');
+  sim.edit(signal('rst').id, 19, ['1'], 'step');
+  sim.advance(50);
+  assert.deepEqual([0,5,15,19,25,35,45].map(t => sim.value(signal('flag').bits!, t)[0]), ['0','0','1','0','0','1','0']);
+});
+
+await test('stable asynchronous writers retain priority until disabled, including delayed split writes', () => {
+  const shared = { MEMID: '\\ram', WIDTH: '1', ABITS: '1', CLK_ENABLE: '0' };
+  const design = compile({ modules: { top: {
+    ports: { d: { direction: 'input', bits: [2] }, en: { direction: 'input', bits: [3] },
+      y: { direction: 'output', bits: [4] } }, netnames: {},
+    memories: { ram: { width: 1, start_offset: 0, size: 2, hide_name: 0 } },
+    cells: {
+      low: { type: '$memwr_v2', parameters: { ...shared, PORTID: '0' }, port_directions: {},
+        connections: { ADDR: ['0'], DATA: [2], EN: ['1'] } },
+      high: { type: '$memwr_v2', parameters: { ...shared, PORTID: '1', PRIORITY_MASK: '01' }, port_directions: {},
+        connections: { ADDR: ['0'], DATA: ['0'], EN: [3] } },
+      rd: { type: '$memrd_v2', parameters: shared, port_directions: { DATA: 'output' },
+        connections: { ADDR: ['0'], DATA: [4], EN: ['1'] } },
+    },
+  } } }, 'top');
+  const sim = new Simulation(design, { end: 30, period: 10 });
+  const [d, en, y] = design.signals;
+  sim.edit(en.id, 0, ['1'], 'end');
+  sim.edit(d.id, 8, ['1'], 'end');
+  sim.edit(en.id, 18, ['0'], 'end');
+  sim.advance(30);
+  assert.deepEqual([6,7,15,24,25].map(t => sim.value(y.bits!, t)[0]), ['x','0','0','0','1']);
+});
+
+await test('synchronous RAM priority, bypass, collision X and enable/reset precedence on falling edges', () => {
+  const y = [5, 6, 7, 8, 9, 10];
+  const design = compile({ modules: { top: {
+    ports: { clk: { direction: 'input', bits: [2] }, arst: { direction: 'input', bits: [3] },
+      srst: { direction: 'input', bits: [4] }, y: { direction: 'output', bits: y },
+      en: { direction: 'input', bits: [11] } }, netnames: {},
+    cells: { ram: { type: '$mem_v2', parameters: {
+      SIZE: '1', ABITS: '1', WIDTH: '10', INIT: '00', RD_PORTS: '11', WR_PORTS: '10',
+      RD_CLK_ENABLE: '111', RD_CLK_POLARITY: '000', WR_CLK_ENABLE: '11', WR_CLK_POLARITY: '00',
+      WR_PRIORITY_MASK: '0100', RD_TRANSPARENCY_MASK: '001100', RD_COLLISION_X_MASK: '110000',
+      RD_INIT_VALUE: '010101', RD_ARST_VALUE: '111111', RD_SRST_VALUE: '000000', RD_CE_OVER_SRST: '010',
+    }, port_directions: { RD_DATA: 'output' }, connections: {
+      RD_DATA: y, RD_ADDR: ['0','0','0'], RD_CLK: [2,2,2], RD_EN: [11,11,11], RD_ARST: [3,3,3], RD_SRST: [4,4,4],
+      WR_ADDR: ['0','0'], WR_CLK: [2,2], WR_EN: ['1','1','1','0'], WR_DATA: ['1','1','0','0'],
+    } } },
+  } } }, 'top');
+  const sim = new Simulation(design, { end: 40, period: 10 });
+  sim.setDelay('$mem_v2', 0);
+  const [, arst, srst, output, en] = design.signals;
+  sim.edit(en.id, 0, ['1'], 'end');
+  sim.edit(en.id, 21, ['0'], 'end');
+  sim.edit(srst.id, 22, ['1'], 'end');
+  sim.edit(arst.id, 34, ['1'], 'step');
+  sim.advance(40);
+  assert.deepEqual([0,5,10,20,30,34,35].map(t => formatValue(sim.value(output.bits!, t), 'bin')),
+    ['010101','010101','XX1000','XX1010','001000','111111','111111']);
+});
+
+await test('split and collected memories preserve initialization, writes and history across instances', async () => {
+  const rtl = source(`module bank(input clk,we,input [1:0] a,input [7:0] d,output [7:0] y);
+    reg [7:0] ram[0:3];
+    initial begin ram[0]=8'h35; ram[1]=8'h81; end
+    always @(posedge clk) if(we) ram[a]<=d;
+    assign y=ram[a];
+    endmodule
+    module top(input clk,we,input [1:0] a,input [7:0] d,output [7:0] y,z);
+    bank left(clk,we,a,d,y), right(clk,we,a,~d,z);
+    endmodule`);
+  for (const packed of [false, true]) {
+    const script = ['read_slang -F inputs.f','hierarchy -check -auto-top','proc','write_json source.json',
+      packed ? 'memory_collect' : 'opt_clean','write_json design.json'].join('\n');
+    const result = await hdlJob([rtl], { ...options, script }, false);
+    assert(result.ok && result.netlist, result.log);
+    const design = compile(result.netlist, 'top', result.sourceNetlist);
+    assert(design.cells.some(c => c.type === (packed ? '$mem_v2' : '$memrd_v2')));
+    assert('path' in criticalPath(design, design.scopes[0], new Map()));
+    const signal = (name: string) => design.signals.find(s => s.name === name)!;
+    const sim = new Simulation(design, { end: 90, period: 10 });
+    sim.setDelays(Object.fromEntries(design.cells.map(c => [c.type, 0])));
+    const read = (name: string, time: number) => formatValue(sim.value(signal(name).bits!, time), 'hex');
+    sim.edit(signal('d').id, 2, parseValue('42', 8, 'hex'), 'end');
+    sim.edit(signal('we').id, 4, ['1'], 'period');
+    sim.edit(signal('a').id, 31, ['1','0'], 'end');
+    sim.advance(90);
+    assert.equal(read('y', 1), '35');
+    assert.equal(read('y', 6), '42');
+    assert.equal(read('z', 6), 'BD');
+    assert.equal(read('y', 40), '81');
+    sim.edit(signal('we').id, 43, ['1'], 'period');
+    sim.advance(90);
+    assert.equal(read('y', 48), '42');
+    sim.edit(signal('we').id, 43, ['0'], 'period');
+    sim.advance(90);
+    assert.equal(read('y', 48), '81');
+    // memory_collect can leave an output buffer. Isolate the RAM read delay.
+    sim.setDelays({ $buf: 0 });
+    sim.advance(90);
+    assert.equal(read('y', 40), '81');
+    const ram = design.memories!.find(m => m.label === 'left.ram')!;
+    assert(ram.native && ram.writable[1]);
+    sim.replaceDeposits([{ id: ram.id, time: 42, index: 1, value: parseValue('0A', 8, 'hex') }]);
+    sim.advance(90);
+    assert.equal(read('y', 46), '81');
+    assert.equal(read('y', 47), '0A');
+    assert.equal(read('z', 47), '81');
+    assert.equal(sim.memoryAt(42)!.get(ram.id)!.get(1)?.time, 42);
+    sim.replaceDeposits([]);
+    sim.advance(90);
+    assert.equal(read('y', 47), '81');
+    // The old cells use the same asynchronous read and full-word write ports.
+    for (const part of design.cells) {
+      if (part.type.startsWith('$meminit')) part.pins = part.pins.filter(pin => pin.name !== 'EN');
+      if (part.type.startsWith('$mem')) part.type = part.type.replace('_v2', '');
+    }
+    const legacy = new Simulation(design, { end: 20, period: 10 });
+    legacy.setDelays(Object.fromEntries(design.cells.map(c => [c.type, 0])));
+    legacy.edit(signal('we').id, 0, ['1'], 'end');
+    legacy.advance(20);
+    assert.equal(formatValue(legacy.value(signal('y').bits!, 1), 'hex'), '35');
+    assert.equal(formatValue(legacy.value(signal('z').bits!, 6), 'hex'), 'FF');
+  }
 });
 
 await test('constant address lanes have zero arrival without launching critical paths', async () => {

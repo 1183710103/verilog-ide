@@ -25,6 +25,7 @@ export interface Frame {
   cursor: number;
   values: Vector;
   storageChanges?: number[];
+  memory?: ReturnType<Simulation['memoryAt']>;
   waves: Record<string, Change<Vector>[]>;
   error?: Message | string;
 }
@@ -47,7 +48,8 @@ function frame(request: Request, error?: Message | string): Frame {
   for (const signal of view.watched) {
     if (signal.bits) waves[signal.id] = simulation.wave(signal.bits, view.start, Math.min(computed, view.end));
   }
-  return { version, computed, cursor, values, waves, error, storageChanges: simulation.storageChanges(cursor) };
+  return { version, computed, cursor, values, waves, error, storageChanges: simulation.storageChanges(cursor),
+    memory: simulation.memoryAt(cursor) };
 }
 
 function calculate() {

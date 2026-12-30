@@ -4,6 +4,7 @@ import { makeCell } from './cells';
 import type { CellMemory } from './cells';
 import type { Design, Logic, Signal, Vector } from './design';
 import type { Bit } from './protocol';
+import { applyWrite, evaluateBank, memoryBanks, type BankState, type MemoryEvent } from './native-memory';
 
 export type Duration = 'step' | 'period' | 'end';
 export interface Timing { end: number; period: number }
@@ -13,6 +14,8 @@ interface Snapshot {
   values: Logic[];
   drivers: (Logic | Map<number, Logic>)[];
   memory: CellMemory[];
+  banks: BankState[];
+  storageEvents: Map<number, MemoryEvent[]>;
   pending: Map<number, Event[]>;
   requested: string[];
   tokens: number[];
@@ -43,6 +46,9 @@ function copyState(state: Snapshot): Snapshot {
     // All sequential cells have initialized their state by the end of tick 0.
     // Combinational cells never write to their empty memory objects.
     memory: state.memory.map(m => m.state ? { ...m } : m),
+    banks: state.banks.map(bank => ({ ...bank, words: new Map(bank.words), outputs: bank.outputs.slice(),
+      lastWrites: bank.lastWrites.slice() })),
+    storageEvents: new Map([...state.storageEvents].map(([time, events]) => [time, events.slice()])),
     requested: state.requested.slice(),
     tokens: state.tokens.slice(),
     pending,
@@ -116,7 +122,12 @@ export class Simulation {
   private readonly checkpoints = new Map<number, Snapshot>();
   private unchangedSnapshot?: Snapshot;
   private readonly dependents: number[][];
-  private readonly models: ReturnType<typeof makeCell>[];
+  private readonly models: (ReturnType<typeof makeCell> | undefined)[];
+  private readonly native: ReturnType<typeof memoryBanks>;
+  // Keep word histories sparse. A large, unmapped RAM need not allocate
+  // a simulator wire and trace for every bit of its address space.
+  private readonly wordTraces = new Map<number, Map<number, Change<Vector>[]>>();
+  private readonly globalFF: number[] = [];
   private state: Snapshot;
   computed = -1;
 
@@ -136,15 +147,25 @@ export class Simulation {
       signal.bits!.forEach(countDriver);
     });
     for (const { bit } of design.constants) countDriver(bit);
-    this.models = design.cells.map(makeCell);
+    this.native = memoryBanks(design.cells);
+    for (const m of design.memories ?? []) if (m.native) {
+      this.wordTraces.set(this.native.byCell.get(m.native.cell)!, new Map());
+    }
+    this.models = design.cells.map((part, i) => this.native.byCell.has(i) ? undefined : makeCell(part));
     this.dependents = Array.from({ length: design.bitCount }, () => []);
     for (const [index, cell] of design.cells.entries()) {
       for (const pin of cell.pins) if (pin.direction === 'output') pin.bits.forEach(countDriver);
+      if (cell.type === '$ff' || cell.type === '$_FF_') {
+        this.globalFF.push(index);
+        continue;
+      }
       if (design.memories?.length) cell.pins.find(p => p.name === 'Q')?.bits.forEach((bit, lane) => {
         if (typeof bit === 'number') this.storage.set(bit, { cell: index, lane });
       });
       const bits = new Set(cell.pins.filter(pin => pin.direction !== 'output').flatMap(pin => pin.bits));
-      for (const bit of bits) if (typeof bit === 'number') this.dependents[bit].push(index);
+      const bank = this.native.byCell.get(index);
+      const dependent = bank === undefined ? index : this.native.banks[bank].owner;
+      for (const bit of bits) if (typeof bit === 'number') this.dependents[bit].push(dependent);
     }
     this.state = this.initialState();
   }
@@ -159,6 +180,8 @@ export class Simulation {
         return output ? { state: output.bits.map(bit => typeof bit === 'number' ? this.design.initial.get(bit) ?? 'x' : bit) } : {};
       }),
       pending: new Map(), requested: cells.map(() => ''), tokens: cells.map(() => 0),
+      banks: this.native.banks.map(() => ({ words: new Map(), clocks: [], outputs: [], lastWrites: [], initialized: false })),
+      storageEvents: new Map(),
     };
     for (const bit of this.sharedBits) state.drivers[bit] = new Map();
     const seed = (bit: Bit, driver: number, value: Logic) => {
@@ -265,6 +288,9 @@ export class Simulation {
     this.unchangedSnapshot = saved;
     for (const time of this.checkpoints.keys()) if (time > checkpoint) this.checkpoints.delete(time);
     for (const trace of this.traces) trace.length = upperBound(trace, start - 1);
+    for (const words of this.wordTraces.values()) for (const trace of words.values()) {
+      trace.length = upperBound(trace, start - 1);
+    }
     for (let time = checkpoint + 1; time < start; time++) this.tick(time, false);
     this.computed = start - 1;
   }
@@ -316,8 +342,9 @@ export class Simulation {
     const refreshInputs = rebuild || time === 0 || !Number.isInteger(time);
     const updates = this.inputsAtTime.get(time);
     const due = this.state.pending.get(time);
+    const storageDue = this.state.storageEvents.get(time);
     let edits = this.deposits.get(time);
-    if (!refreshInputs && !updates && !due && !edits && !this.clockEdgeAt(time)) return;
+    if (!refreshInputs && !updates && !due && !storageDue && !edits && !this.globalFF.length && !this.clockEdgeAt(time)) return;
     this.unchangedSnapshot = undefined;
     const state = this.state;
     const { changed, touched, dirty } = this;
@@ -351,6 +378,45 @@ export class Simulation {
       const signal = this.inputs[index];
       drive(signal.bits!, this.inputAt(signal, time), -1 - index);
     };
+    const recordWord = (bank: number, address: number, value: Vector) => {
+      const words = this.wordTraces.get(bank);
+      if (!record || !words) return;
+      const trace = words.get(address) ?? [];
+      if (trace.at(-1)?.time === time) trace.pop();
+      trace.push({ time, value });
+      words.set(address, trace);
+    };
+    // Sampled writes and independent read ports must survive subsequent
+    // changes on other ports, including across checkpoint replay.
+    const scheduleStorage = (event: MemoryEvent, delay: number) => {
+      if (!delay) {
+        if ('write' in event) {
+          const value = applyWrite(this.native.banks[event.bank], state.banks[event.bank], event.write);
+          if (value) recordWord(event.bank, event.write.address, value);
+        } else drive(event.bits, event.value, event.cell);
+        return;
+      }
+      const events = state.storageEvents.get(time + delay);
+      if (events) events.push(event);
+      else state.storageEvents.set(time + delay, [event]);
+    };
+    if (storageDue) {
+      state.storageEvents.delete(time);
+      for (const event of storageDue) {
+        scheduleStorage(event, 0);
+        if ('write' in event) dirty.add(this.native.banks[event.bank].owner);
+      }
+    }
+    // One implicit global edge per step. Every FF sees the previous settled tick.
+    if (time > 0) for (const cell of this.globalFF) {
+      const part = this.design.cells[cell];
+      const memory = state.memory[cell];
+      const previous = memory.state!;
+      const { Q } = this.models[cell]!(name => part.pins.find(pin => pin.name === name)!.bits.map(readBit), memory);
+      if (Q.some((bit, i) => bit !== previous[i])) {
+        scheduleStorage({ cell, bits: part.pins.find(pin => pin.name === 'Q')!.bits, value: Q }, this.delay(part.type));
+      }
+    }
     if (refreshInputs) {
       for (let i = 0; i < this.inputs.length; i++) driveInput(i);
     } else {
@@ -367,7 +433,9 @@ export class Simulation {
       for (const event of due) commit(event);
     }
     settle();
-    if (time === 0) this.models.forEach((_, index) => dirty.add(index));
+    if (time === 0) this.design.cells.forEach(({ type }, index) => {
+      if (type !== '$ff' && type !== '$_FF_') dirty.add(index);
+    });
     for (let delta = 0; dirty.items.length || edits; delta++) {
       // Finish normal delta cycles, then atomically replace storage and Q.
       // Invalidate older delayed Q events without suppressing future edges.
@@ -375,6 +443,13 @@ export class Simulation {
         const written = new Set<number>();
         for (const edit of edits) {
           const memory = this.design.memories!.find(m => m.id === edit.id)!;
+          if (memory.native) {
+            const bank = this.native.byCell.get(memory.native.cell)!;
+            state.banks[bank].words.set(edit.index, edit.value);
+            recordWord(bank, edit.index, edit.value);
+            dirty.add(this.native.banks[bank].owner);
+            continue;
+          }
           memory.words[edit.index]!.forEach((bit, i) => {
             const {cell, lane} = this.storage.get(bit as number)!;
             if (!written.has(cell)) {
@@ -399,8 +474,17 @@ export class Simulation {
       // collected by settle() after the entire batch has read its inputs.
       for (const index of dirty.items) {
         const cell = this.design.cells[index];
+        const model = this.models[index];
+        if (!model) {
+          const bank = this.native.byCell.get(index)!;
+          const layout = this.native.banks[bank];
+          if (index === layout.owner) evaluateBank(layout, state.banks[bank], readBit,
+            write => scheduleStorage({ bank, write }, layout.packed ? 0 : this.delay(write.port.type)),
+            (port, value) => scheduleStorage({ cell: port.cell, bits: port.data, value }, this.delay(port.type)));
+          continue;
+        }
         const read = (name: string) => cell.pins.find(pin => pin.name === name)?.bits.map(readBit) ?? [];
-        const values = this.models[index](read, state.memory[index]);
+        const values = model(read, state.memory[index]);
         const encoded = encodeOutputs(values);
         if (state.requested[index] === encoded) continue;
         state.requested[index] = encoded;
@@ -431,6 +515,21 @@ export class Simulation {
       if (trace[upperBound(trace,time)-1]?.time === time) changed.push(bit);
     }
     return changed;
+  }
+
+  memoryAt(time: number) {
+    if (!this.wordTraces.size || time > this.computed) return;
+    const result = new Map<string, Map<number, Change<Vector>>>();
+    for (const memory of this.design.memories!) if (memory.native) {
+      const words = new Map<number, Change<Vector>>();
+      const bank = this.native.byCell.get(memory.native.cell)!;
+      for (const [index, trace] of this.wordTraces.get(bank)!) {
+        const last = trace[upperBound(trace, time) - 1];
+        if (last) words.set(index, last);
+      }
+      result.set(memory.id, words);
+    }
+    return result;
   }
 
   value(bits: Bit[], time: number): Vector {
@@ -490,9 +589,14 @@ function resolveDrivers(drivers: Logic | Map<number, Logic>): Logic {
 export function defaultDelay(type: string) {
   const name = type.toLowerCase().replace(/^\$_?|_$/g, '');
   if (/^(div|mod|pow|divfloor|modfloor)$/.test(name)) return 12;
-  if (/^(mul|macc)$/.test(name)) return 8;
-  if (/^(bmux|pmux|bwmux|demux|shift\w*|ss?hl|ss?hr)$/.test(name)) return 5;
-  if (/^(add|sub|alu|neg|lt|le|gt|ge|eq|eqx|ne|nex)$/.test(name)) return 4;
+  if (/^meminit(_v2)?$/.test(name)) return 0;
+  if (/^(barrier|future_ff)$/.test(name)) return 1;
+  if (/^(ff|memwr(_v2)?)$/.test(name)) return 2;
+  if (/^(fa|bweqx|lut|aldffe?_[pn]+)$/.test(name)) return 3;
+  if (/^(mul|macc|macc_v2)$/.test(name)) return 8;
+  if (/^(bmux|pmux|bwmux|demux|mux8|shift\w*|ss?hl|ss?hr|mem(rd)?(_v2)?)$/.test(name)) return 5;
+  if (name === 'mux16') return 6;
+  if (/^(add|sub|alu|neg|lt|le|gt|ge|eq|eqx|ne|nex|mux4|lcu|sop|fsm)$/.test(name)) return 4;
   if (/^(reduce_|xor$|xnor$|.*mux|.*dffe|.*dffsr|.*dffse|sdff|adff)/.test(name)) return 3;
   if (/^(and|or|logic_and|logic_or|[ao][oi][ia][34]|tribuf|tbuf|dff|latch|dlatch|sr)/.test(name)) return 2;
   return 1;

@@ -3,6 +3,7 @@ import { formatValue, parseValue, type Radix, type Vector } from './design';
 import { getLocale } from './i18n';
 import type { Memory, Image, Deposit } from './memory';
 import type { Frame } from './sim-worker';
+import { memoryVector } from './native-memory';
 
 const tr = (zh: string, en: string) => getLocale() === 'en' ? en : zh;
 const hex = (n: number) => (n < 0 ? '-0x' : '0x') + Math.abs(n).toString(16).toUpperCase().padStart(2, '0');
@@ -56,7 +57,12 @@ export function memoryEditor(actions: Actions) {
   function read(i: number): Vector | undefined {
     const value: Vector = [];
     for (const m of banks) {
-      if (init() || m.rom) value.push(...(init() ? draft(m) : m.initial)[i]);
+      if (init()) value.push(...draft(m)[i]);
+      else if (m.native) {
+        const words = frame?.memory?.get(m.id);
+        if (!words) return;
+        value.push(...(words.get(i)?.value ?? memoryVector(m.native.init, i * m.width, m.width)));
+      } else if (m.rom) value.push(...m.initial[i]);
       else {
         const word = m.words[i];
         if (!frame || frame.computed < frame.cursor || !word || word.length !== m.width) return;
@@ -278,7 +284,9 @@ export function memoryEditor(actions: Actions) {
         cell.textContent = text;
         cell.title = address(j) + ' · ' + text;
       }
-      cell.classList.toggle('changed', !initial && banks.some(m => m.words[j]?.some(b => typeof b === 'number' && changed.has(b))));
+      cell.classList.toggle('changed', !initial && banks.some(m => m.native
+        ? frame && frame.cursor > 0 && frame.memory?.get(m.id)?.get(j)?.time === frame.cursor
+        : m.words[j]?.some(b => typeof b === 'number' && changed.has(b))));
       cell.classList.toggle('reading', reads.has(j));
       cell.classList.toggle('writing', writes.has(j));
       cell.classList.toggle('picked', j >= lo && j <= hi);

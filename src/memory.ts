@@ -12,6 +12,7 @@ export interface Memory {
   initial: Vector[];
   words: (Bit[] | undefined)[];
   writable: boolean[];
+  native?: { cell: number; init: string };
   ports: { write: boolean; address: Bit[]; enable: Bit[] }[];
 }
 export interface Deposit { id: string; index: number; time: number; value: Vector }

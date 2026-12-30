@@ -8,7 +8,7 @@ import type { Box, Point, Route, Terminal } from './routing';
 import type { LayoutRequest, LayoutResult } from './layout-worker';
 import { diagramConnections, diagramFeedthroughs } from './schematic-nets';
 import type { WireNet } from './schematic-nets';
-import { gateKinds, isSelector, outputInvertedGates, symbolKind, symbolShape } from './symbols';
+import { blockGlyphs, gateKinds, isSelector, outputInvertedGates, symbolKind, symbolShape } from './symbols';
 import type { CriticalPath } from './critical-path';
 import { routeBranch, routePaths } from './routing';
 
@@ -109,6 +109,7 @@ function layoutNodes(parts: Part[], nets: WireNet[], portWidths: Map<string, num
     const kind = symbolKind(part);
     const sides: Record<Terminal['side'], { net?: number; pin: Slot['pin'] }[]> = { left: [], right: [], top: [], bottom: [] };
     part.pins.forEach((pin, p) => {
+      if (!pin.bits.length) return;
       const list = sides[pinSide(kind, pin)];
       const connections = byPin.get(`${index}:${p}`);
       list.push(...(connections?.length ? connections.map(net => ({ net, pin })) : [{ pin }]));
@@ -118,13 +119,16 @@ function layoutNodes(parts: Part[], nets: WireNet[], portWidths: Map<string, num
     const selector = isSelector(kind);
     const slots = count > 12 && !adapter && !selector ? 1 : 2;
     const header = !adapter && !part.signal && !gateKinds.has(kind) && kind !== 'tribuf';
-    const titleRows = selector ? 3 : 0;
+    const titleRows = selector ? 3 : blockGlyphs[kind] ? 2 : 0;
     const height = Math.max(header ? 8 : 6, (header ? 6 : 4) + slots * (count - 1)) + titleRows;
     const labelWidth = (side: Terminal['side'], caption: (port: Pick<Slot, 'pin' | 'net'>) => string) =>
       sides[side].reduce((max, port) => Math.max(max, measure.measureText(caption(port)).width), 0);
     const adapterSpace = (side: Terminal['side']) => Math.ceil((12 + labelWidth(side, ({ pin }) => pin.name)) / grid);
     const barX = adapter ? adapterSpace('left') : undefined;
     const titleWidth = Math.max(7, Math.min(17, Math.ceil((partTitle(part).length * 7 + 22) / grid)));
+    const blockWidth = blockGlyphs[kind] ? Math.ceil(Math.max(partTitle(part).length * 7.5 + 49,
+      40 + labelWidth('left', port => short(pinCaption(port), 13))
+        + labelWidth('right', port => short(pinCaption(port), 13))) / grid) : 0;
     // Leave room between a constant data caption and numbered DEMUX outputs.
     const demuxWidth = kind === 'demux' ? Math.ceil((labelWidth('left', port => short(pinCaption(port), 4))
       + labelWidth('right', ({ pin }) => pin.name) + 2 * 12 + grid) / grid) : 0;
@@ -134,7 +138,7 @@ function layoutNodes(parts: Part[], nets: WireNet[], portWidths: Map<string, num
         Math.ceil((partTitle(part).length * 7 + 22) / grid))
       : kind === 'module' ? Math.max(titleWidth, Math.ceil((pinLabelInset.left + labelWidth('left', pinCaption)
         + grid + labelWidth('right', pinCaption) + pinLabelInset.right) / grid))
-      : titleWidth);
+      : Math.max(titleWidth, blockWidth));
     const cellType = part.signal || adapter ? undefined : part.type;
     if (cellType) {
       const previous = typeSizes.get(cellType);
@@ -471,6 +475,9 @@ export class Schematic {
       : svg('rect', { class: 'schematic-node ' + kind, x: 8, width: width - 16, height, rx: 2 });
     group.append(title, body);
     if (shape.extra) group.append(svg('path', { d: shape.extra, class: 'symbol-detail gate-detail', transform }));
+    if (blockGlyphs[kind]) group.append(svg('path', {
+      d: blockGlyphs[kind], class: 'symbol-detail', transform: `translate(${width - 30} 3)`,
+    }));
     if (shape.inverted) group.append(svg('circle', { class: 'inversion gate-detail', cx: bodyTip + bubbleRadius, cy: height / 2, r: bubbleRadius }));
     if (kind === 'clock') group.append(svg('path', { d: 'M 10,18 h 4 v -6 h 5 v 6 h 4', class: 'symbol-detail' }));
     const display = (text: string, at: Point, css: string, anchor = 'start') => {
@@ -497,7 +504,7 @@ export class Schematic {
       const trace = net === undefined ? undefined : traces[net];
       const available = trace?.net;
       const end = bar ?? (right ? (signal ? width - shape.inputAt(y) : outputTip) : localX(shape.inputAt(y)));
-      const clock = kind === 'register' && /^(C|CLK)$/.test(pin.name);
+      const clock = (kind === 'register' || kind === 'fsm' || kind === 'memory') && /^(C|CLK|RD_CLK|WR_CLK)$/.test(pin.name);
       const inputBubble = !right && pin.name === 'B' && ['andnot', 'ornot'].includes(kind);
       const edge = vertical ? x : inputBubble ? end - 6 : end;
       const roof = vertical ? shape.roofAt((x - inset) / sx) : 0;

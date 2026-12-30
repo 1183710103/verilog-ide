@@ -65,11 +65,13 @@ export function criticalPath(design: Design, scope: Scope, delays: Map<string, n
       return;
     }
     const cost = delays.get(part.type) ?? defaultDelay(part.type);
-    if (symbolKind(part) === 'register') {
+    const kind = symbolKind(part);
+    if (kind === 'register') {
       for (const pin of part.pins) for (const bit of pin.bits) {
         const contact = { part, pin: pin.name };
         if (pin.direction === 'output') launch(bit, cost, contact);
-        else if (['D', 'EN', 'E', 'SRST'].includes(pin.name) || (pin.name === 'R' && part.type.startsWith('$_SDFF'))) capture(bit, contact);
+        else if (['D', 'AD', 'EN', 'E', 'SRST'].includes(pin.name) || (pin.name === 'R' && part.type.startsWith('$_SDFF'))
+          || part.type.startsWith('$_SR_') || part.type === '$sr') capture(bit, contact);
       }
       return;
     }
@@ -89,11 +91,57 @@ export function criticalPath(design: Design, scope: Scope, delays: Map<string, n
     }
     const type = part.type;
     const params = part.parameters ?? {};
-    const laneWise = /^\$(?:buf|pos|not|and|or|xor|xnor|mux|pmux|bmux|bwmux|demux|tribuf|slice|concat)$/.test(type);
+    if (kind === 'memory') {
+      if (type.startsWith('$meminit')) return;
+      const packed = /^\$mem(_v2)?$/.test(type);
+      const width = parseInt(params.WIDTH, 2);
+      const abits = parseInt(params.ABITS, 2);
+      for (const pin of inputs) {
+        if ((packed && pin.name.startsWith('WR_') || type.startsWith('$memwr')) && !pin.name.endsWith('CLK')) {
+          for (const bit of pin.bits) capture(bit, { part, pin: pin.name });
+        }
+      }
+      const prefix = packed ? 'RD_' : '';
+      for (const output of outputs) {
+        const count = packed ? parseInt(params.RD_PORTS, 2) : 1;
+        for (let i = 0; i < count; i++) {
+          const target = output.bits.slice(i * width, (i + 1) * width);
+          const address = inputs.find(pin => pin.name === prefix + 'ADDR')!;
+          const bits = address.bits.slice(i * abits, (i + 1) * abits);
+          if (params[prefix + 'CLK_ENABLE']?.at(-1 - i) === '1') {
+            for (const bit of bits) capture(bit, { part, pin: address.name });
+            for (const pin of inputs) if (pin.name === prefix + 'EN' || pin.name === prefix + 'SRST') {
+              capture(pin.bits[i], { part, pin: pin.name });
+            }
+            for (const bit of target) launch(bit, cost, { part, pin: output.name });
+          } else group([{ name: address.name, bits }], output.name, target);
+        }
+      }
+      return;
+    }
+    if (kind === 'fsm') {
+      const controls = inputs.filter(pin => pin.name === 'CTRL_IN');
+      for (const pin of controls) for (const bit of pin.bits) capture(bit, { part, pin: pin.name });
+      for (const output of outputs) {
+        for (const bit of output.bits) launch(bit, cost, { part, pin: output.name });
+        group(controls, output.name, output.bits);
+      }
+      return;
+    }
+    const laneWise = /^\$(?:buf|barrier|future_ff|fa|bweqx|pos|not|and|or|xor|xnor|mux|pmux|bmux|bwmux|demux|tribuf|slice|concat)$/.test(type);
     for (const output of outputs) {
       // Higher operand bits cannot affect a lower sum/product bit. Share
       // the lower-bit dependency prefix without adding another cell delay.
-      if (['$add', '$sub', '$neg', '$mul'].includes(type)) {
+      if (type === '$alu' && output.name === 'X') {
+        const signed = parseInt(params.A_SIGNED, 2) && parseInt(params.B_SIGNED, 2);
+        for (const [i, bit] of output.bits.entries()) {
+          group(inputs.filter(pin => pin.name !== 'CI').map(({ name, bits }) => ({
+            name, bits: [name === 'BI' ? bits[0] : bits[i] ?? (signed ? bits.at(-1) : undefined)],
+          })), output.name, [bit]);
+        }
+        continue;
+      }
+      if (['$add', '$sub', '$neg', '$mul', '$alu', '$lcu'].includes(type)) {
         let lower: number | undefined;
         for (const [i, bit] of output.bits.entries()) {
           const prefix = graph.length;

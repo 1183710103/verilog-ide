@@ -1,7 +1,7 @@
 import { LocalizedError, message } from './i18n';
 import type { Logic, Part, Vector } from './design';
 
-export interface CellMemory { clock?: Logic; state?: Vector; }
+export interface CellMemory { clock?: Logic; load?: Logic; state?: Vector; }
 type Read = (name: string) => Vector;
 type Evaluation = (read: Read, memory: CellMemory) => Record<string, Vector>;
 
@@ -47,6 +47,115 @@ function selectBinary(data: Vector, select: Vector, width: number): Vector {
   return branch(select.length - 1, 0);
 }
 
+function carries(propagate: Vector, generate: Vector, carry: Logic): Vector {
+  if (logic(carry) === 'x' || propagate.some(b => logic(b) === 'x') || generate.some(b => logic(b) === 'x')) {
+    return unknown(propagate.length);
+  }
+  return propagate.map((p, i) => {
+    carry = or(generate[i], and(p, carry));
+    return carry;
+  });
+}
+
+// Packed parameters are written MSB first. The first field occupies the low bits.
+function field(bits: string, offset: number, width: number) {
+  return parseInt(bits.slice(Math.max(0, bits.length - offset - width), Math.max(0, bits.length - offset)), 2);
+}
+
+function makeAccumulator(part: Part, width: number): Evaluation {
+  const params = part.parameters!;
+  type Factor = { port: string; offset: number; size: number; signed: boolean };
+  const terms: { a: Factor; b?: Factor; subtract: boolean }[] = [];
+  const offsets: Record<string, number> = { A: 0, B: 0, C: 0 };
+  function factor(port: string, size: number, signed: boolean) {
+    const offset = offsets[port];
+    offsets[port] += size;
+    return { port, offset, size, signed };
+  }
+  if (part.type === '$macc') {
+    const bits = params.CONFIG;
+    const size = field(bits, 0, 4) || 1;
+    const stride = 2 + 2 * size;
+    const length = Math.min(bits.length, parseInt(params.CONFIG_WIDTH, 2) || bits.length);
+    for (let pos = 4; pos + stride <= length; pos += stride) {
+      const signed = bits.at(-1 - pos) === '1';
+      const a = factor('A', field(bits, pos + 2, size), signed);
+      const b = factor('A', field(bits, pos + 2 + size, size), signed);
+      terms.push({ a, b: b.size ? b : undefined, subtract: bits.at(-2 - pos) === '1' });
+    }
+  } else {
+    const operand = (port: string, index: number) => factor(port,
+      field(params[port + '_WIDTHS'], index * 16, 16), params[port + '_SIGNED'].at(-1 - index) === '1');
+    for (let i = 0; i < parseInt(params.NPRODUCTS, 2); i++) {
+      terms.push({ a: operand('A', i), b: operand('B', i), subtract: params.PRODUCT_NEGATED.at(-1 - i) === '1' });
+    }
+    for (let i = 0; i < parseInt(params.NADDENDS, 2); i++) {
+      terms.push({ a: operand('C', i), subtract: params.ADDEND_NEGATED.at(-1 - i) === '1' });
+    }
+  }
+  return read => {
+    const inputs: Record<string, Vector> = { A: read('A'), B: read('B'), C: read('C') };
+    const value = ({ port, offset, size, signed }: Factor) =>
+      toBig(inputs[port].slice(offset, offset + Math.min(size, width)), signed);
+    let sum = 0n;
+    for (const term of terms) {
+      const a = value(term.a);
+      const b = term.b ? value(term.b) : 1n;
+      if (a === undefined || b === undefined) return { Y: unknown(width) };
+      sum += term.subtract ? -a * b : a * b;
+    }
+    if (part.type === '$macc') for (const bit of inputs.B) {
+      if (logic(bit) === 'x') return { Y: unknown(width) };
+      if (bit === '1') sum++;
+    }
+    return { Y: fromBig(sum, width) };
+  };
+}
+
+function makeFsm(part: Part): Evaluation {
+  const p = part.parameters!;
+  const size = (key: string) => parseInt(p[key], 2);
+  const stateWidth = size('STATE_BITS');
+  const indexWidth = size('STATE_NUM_LOG2');
+  const inputWidth = size('CTRL_IN_WIDTH');
+  const outputWidth = size('CTRL_OUT_WIDTH');
+  // Yosys JSON encodes casez don't-care fields with '-'.
+  const table = [...p.STATE_TABLE.replaceAll('-', 'z')].reverse() as Vector;
+  const stateAt = (index: number) => table.slice(index * stateWidth, (index + 1) * stateWidth);
+  const reset = stateAt(size('STATE_RST'));
+  const rows = [...p.TRANS_TABLE.replaceAll('-', 'z')].reverse() as Vector;
+  let pos = 0;
+  function take(length: number) {
+    const bits = rows.slice(pos, pos + length);
+    pos += length;
+    return bits;
+  }
+  const getState = () => stateAt(parseInt(take(indexWidth).reverse().join(''), 2) || 0);
+  const transitions = Array.from({ length: size('TRANS_NUM') }, () => {
+    const output = take(outputWidth);
+    const next = getState();
+    const input = take(inputWidth);
+    return { output: output.map(bit => bit === 'z' ? 'x' : bit), next, input, state: getState() };
+  });
+  const matches = (pattern: Vector, bits: Vector) =>
+    pattern.every((bit, i) => bit === 'z' || bits[i] === 'z' || bit === bits[i]);
+  return (read, memory) => {
+    const input = read('CTRL_IN');
+    const clock = read('CLK')[0];
+    const rising = edge(memory.clock ?? 'x', clock, !!size('CLK_POLARITY'));
+    memory.clock = clock;
+    let state = memory.state ?? unknown(stateWidth);
+    const transition = () => transitions.findLast(row => matches(row.state, state) && matches(row.input, input));
+    const resetting = read('ARST')[0] === (size('ARST_POLARITY') ? '1' : '0');
+    if (resetting || rising) {
+      const next = resetting ? reset : transition()?.next ?? reset;
+      state = next.map(bit => bit === 'z' ? '0' : bit);
+    }
+    memory.state = state;
+    return { CTRL_OUT: transition()?.output ?? unknown(outputWidth) };
+  };
+}
+
 export function makeCell(part: Part): Evaluation {
   const width = (name: string) => part.pins.find(pin => pin.name === name)?.bits.length ?? 0;
   const params = part.parameters ?? {};
@@ -64,7 +173,61 @@ export function makeCell(part: Part): Evaluation {
   const reduce = (op: (a: Logic, b: Logic) => Logic, start: Logic, negate = false) =>
     y(read => extend([negate ? inv(read('A').reduce(op, start)) : read('A').reduce(op, start)], w));
   switch (type) {
-    case '$pos': case '$buf': case '$_BUF_': return unary(bit => bit);
+    case '$pos': case '$buf': case '$_BUF_': case '$barrier': case '$future_ff': return unary(bit => bit);
+    case '$bweqx': return binary((a, b) => a === b ? '1' : '0');
+    case '$bwmux': return y(read => {
+      const a = read('A'), b = read('B');
+      return read('S').map((s, i) => choose(a[i], b[i], s));
+    });
+    case '$_MUX4_': case '$_MUX8_': case '$_MUX16_': {
+      const count = parseInt(type.slice(5), 10);
+      const data = [...'ABCDEFGHIJKLMNOP'].slice(0, count);
+      const select = [...'STUV'].slice(0, Math.log2(count));
+      return y(read => selectBinary(data.flatMap(read), select.flatMap(read), 1));
+    }
+    case '$lut': {
+      const lut = [...params.LUT].reverse() as Vector;
+      return y(read => selectBinary(lut, read('A'), 1));
+    }
+    case '$sop': {
+      const table = [...params.TABLE].reverse();
+      const depth = parseInt(params.DEPTH, 2);
+      return y(read => {
+        const a = read('A');
+        for (let row = 0; row < depth; row++) {
+          // simlib's procedural if only rejects a definite mismatch.
+          const mismatch = a.some((bit, i) => {
+            const offset = 2 * (row * a.length + i);
+            return bit === '1' && table[offset] === '1' || bit === '0' && table[offset + 1] === '1';
+          });
+          if (!mismatch) return ['1'];
+        }
+        return ['0'];
+      });
+    }
+    case '$fa': return read => {
+      const a = read('A'), b = read('B'), c = read('C');
+      const sum = a.map((bit, i) => xor(xor(bit, b[i]), c[i]));
+      const carry = sum.map((bit, i) => bit === 'x' ? 'x' : or(and(a[i], b[i]), and(c[i], xor(a[i], b[i]))));
+      return { X: carry, Y: sum };
+    };
+    case '$lcu': return read => ({ CO: carries(read('P'), read('G'), read('CI')[0]) });
+    case '$alu': return read => {
+      const rawA = read('A'), rawB = read('B');
+      const a = extend(rawA, w, signed);
+      const bi = read('BI')[0], ci = read('CI')[0];
+      const b = extend(rawB, w, signed).map(bit => xor(bit, bi));
+      const x = a.map((bit, i) => xor(bit, b[i]));
+      if ([...rawA, ...rawB, ci, bi].some(bit => logic(bit) === 'x')) return { X: x, Y: unknown(w), CO: unknown(w) };
+      const co = carries(x, a.map((bit, i) => and(bit, b[i])), ci);
+      return { X: x, Y: x.map((bit, i) => xor(bit, i ? co[i - 1] : ci)), CO: co };
+    };
+    case '$macc': case '$macc_v2': return makeAccumulator(part, w);
+    case '$fsm': return makeFsm(part);
+    case '$ff': case '$_FF_': return (read, memory) => {
+      memory.state = read('D');
+      return { Q: memory.state };
+    };
     case '$not': case '$_NOT_': return unary(inv);
     case '$and': case '$_AND_': return binary(and);
     case '$or': case '$_OR_': return binary(or);
@@ -188,7 +351,7 @@ export function makeCell(part: Part): Evaluation {
 function makeSequential(part: Part, width: number, flag: (name: string) => boolean): Evaluation | undefined {
   const type = part.type;
   const params = part.parameters ?? {};
-  const gate = /^\$_(DFF|DFFE|SDFF|SDFFE|SDFFCE|DLATCH|DFFSR|DFFSRE|DLATCHSR)_([PN01]+)_$/.exec(type);
+  const gate = /^\$_(DFF|DFFE|SDFF|SDFFE|SDFFCE|DLATCH|DFFSR|DFFSRE|DLATCHSR|ALDFF|ALDFFE|SR)_([PN01]+)_$/.exec(type);
   const model = gate ? '$' + gate[1].toLowerCase() : type;
   if (!['$dff', '$dffe', '$adff', '$adffe', '$aldff', '$aldffe', '$sdff', '$sdffe', '$sdffce', '$dlatch', '$adlatch', '$dffsr', '$dffsre', '$dlatchsr', '$sr'].includes(model)) return;
   const code = gate?.[2] ?? '';
@@ -217,18 +380,29 @@ function makeSequential(part: Part, width: number, flag: (name: string) => boole
     memory.clock = clk;
     const en = enabled ? active(read(enable)[0], activeEnable) : '1';
     const rst = resetting ? active(read(reset)[0], activeReset) : '0';
-    if (latch || clocked) {
+    if (loading && gate) {
+      const load = active(read('L')[0], code[1] === 'P');
+      const asserted = edge(memory.load ?? 'x', load, true);
+      memory.load = load;
+      if (asserted || clocked) {
+        if (load === '1') next = read('AD');
+        else if (en === '1') next = read('D');
+      }
+    } else if (latch || clocked) {
       next = mux(state, extend(read('D'), width), en);
       if (synchronous) {
         next = model === '$sdffce' ? mux(state, mux(read('D'), resetValue, rst), en) : mux(next, resetValue, rst);
       }
     }
     if (resetting && !synchronous) next = mux(next, resetValue, rst);
-    if (loading) next = mux(next, read('AD'), active(read('ALOAD')[0], flag('ALOAD_POLARITY')));
+    if (loading && !gate) next = mux(next, read('AD'), active(read('ALOAD')[0], flag('ALOAD_POLARITY')));
     if (setClear) {
       const set = read(gate ? 'S' : 'SET');
       const clear = read(gate ? 'R' : 'CLR');
-      next = next.map((bit, i) => choose(choose(bit, '1', active(set[i], setPositive)), '0', active(clear[i], clearPositive)));
+      if (gate && model === '$sr') {
+        if (active(clear[0], clearPositive) === '1') next = ['0'];
+        else if (active(set[0], setPositive) === '1') next = ['1'];
+      } else next = next.map((bit, i) => choose(choose(bit, '1', active(set[i], setPositive)), '0', active(clear[i], clearPositive)));
     }
     memory.state = next;
     return { Q: next };

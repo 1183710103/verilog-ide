@@ -1,4 +1,5 @@
 import { checkStorage, memoriesOf, type Memory } from './memory';
+import { isMemoryCell } from './native-memory';
 import { LocalizedError, message } from './i18n';
 import type { Bit, Cell, Direction, Netlist } from './protocol';
 
@@ -36,6 +37,7 @@ export interface Part {
   child?: string;
   signal?: string;
   parameters?: Cell['parameters'];
+  memory?: { id: string; width: number; size: number; start: number };
 }
 export interface Scope {
   id: string;
@@ -144,6 +146,14 @@ export function compile(netlist: Netlist, top: string, source?: Netlist): Design
         name: port, bits: mapBits(bits), localBits: bits, direction: cell.port_directions?.[port] ?? childModule?.ports[port]?.direction ?? 'input',
       }));
       const part: Part = { id: signalId([...path, '@' + name]), name, pins, type: cell.type, parameters: cell.parameters };
+      if (isMemoryCell(cell.type)) {
+        const key = cell.parameters.MEMID?.replace(/^\\/, '') ?? name;
+        const spec = mod.memories?.[key];
+        const params = cell.parameters;
+        part.memory = { id: signalId([...path, key]), width: spec?.width ?? parseInt(params.WIDTH, 2),
+          size: spec?.size ?? (params.SIZE ? parseInt(params.SIZE, 2) : 2 ** parseInt(params.ABITS, 2)),
+          start: spec?.start_offset ?? (parseInt(params.OFFSET, 2) | 0) };
+      }
       scope.parts.push(part);
       if (childModule && !/1$/.test(childModule.attributes?.blackbox ?? '')) {
         const childPath = [...path, name];
@@ -165,8 +175,19 @@ export function compile(netlist: Netlist, top: string, source?: Netlist): Design
       port.enable = canonical(port.enable);
     }
   }
-  if (memories.length) checkStorage(memories, cells, [...constants.map(c => c.bit),
-    ...[...signals.values()].filter(s => s.editable).flatMap(s => s.bits ?? []).filter(b => typeof b === 'number')]);
+  if (memories.length) {
+    checkStorage(memories, cells, [...constants.map(c => c.bit),
+      ...[...signals.values()].filter(s => s.editable).flatMap(s => s.bits ?? []).filter(b => typeof b === 'number')]);
+    const byId = new Map(memories.map(m => [m.id, m]));
+    cells.forEach((part, cell) => {
+      const spec = part.memory;
+      if (!spec) return;
+      const m = byId.get(spec.id);
+      if (!m || m.native || m.width !== spec.width || m.start !== spec.start || m.words.length !== spec.size) return;
+      m.native = { cell, init: part.parameters?.INIT ?? '' };
+      m.writable.fill(!m.rom);
+    });
+  }
   return { memories, root: scopes[0].id, scopes, signals: [...signals.values()], cells, constants, initial: new Map([...initial].map(([bit, value]) => [find(bit), value])), bitCount: parents.length };
 }
 
