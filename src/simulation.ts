@@ -491,7 +491,7 @@ export function defaultDelay(type: string) {
   const name = type.toLowerCase().replace(/^\$_?|_$/g, '');
   if (/^(div|mod|pow|divfloor|modfloor)$/.test(name)) return 12;
   if (/^(mul|macc)$/.test(name)) return 8;
-  if (/^(bmux|pmux|bwmux|shift\w*|ss?hl|ss?hr)$/.test(name)) return 5;
+  if (/^(bmux|pmux|bwmux|demux|shift\w*|ss?hl|ss?hr)$/.test(name)) return 5;
   if (/^(add|sub|alu|neg|lt|le|gt|ge|eq|eqx|ne|nex)$/.test(name)) return 4;
   if (/^(reduce_|xor$|xnor$|.*mux|.*dffe|.*dffsr|.*dffse|sdff|adff)/.test(name)) return 3;
   if (/^(and|or|logic_and|logic_or|[ao][oi][ia][34]|tribuf|tbuf|dff|latch|dlatch|sr)/.test(name)) return 2;

@@ -91,6 +91,23 @@ export function makeCell(part: Part): Evaluation {
       return active === -1 ? r('A') : r('B').slice(active * w, (active + 1) * w);
     });
     case '$bmux': return y(r => selectBinary(r('A'), r('S'), w));
+    case '$demux': return y(r => {
+      const data = r('A');
+      const select = r('S');
+      const output: Vector = Array<Logic>(w).fill('0');
+      if (!data.length) return output;
+      const uncertain = select.some(bit => logic(bit) === 'x');
+      for (let offset = 0; offset < w; offset += data.length) {
+        const lane = offset / data.length;
+        // A known mismatch makes Verilog equality false even if another bit is X/Z.
+        const matches = select.every((bit, i) => logic(bit) === 'x' || Number(bit) === Math.floor(lane / 2 ** i) % 2);
+        if (!matches) continue;
+        for (let i = 0; i < data.length; i++) {
+          output[offset + i] = choose('0', data[i], uncertain ? 'x' : '1');
+        }
+      }
+      return output;
+    });
     case '$tribuf': case '$_TBUF_': return y(r => {
       const enable = r(type === '$tribuf' ? 'EN' : 'E')[0];
       const data = r('A');

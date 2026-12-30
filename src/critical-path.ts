@@ -89,7 +89,7 @@ export function criticalPath(design: Design, scope: Scope, delays: Map<string, n
     }
     const type = part.type;
     const params = part.parameters ?? {};
-    const laneWise = /^\$(?:buf|pos|not|and|or|xor|xnor|mux|pmux|bmux|bwmux|tribuf|slice|concat)$/.test(type);
+    const laneWise = /^\$(?:buf|pos|not|and|or|xor|xnor|mux|pmux|bmux|bwmux|demux|tribuf|slice|concat)$/.test(type);
     for (const output of outputs) {
       // Higher operand bits cannot affect a lower sum/product bit. Share
       // the lower-bit dependency prefix without adding another cell delay.
@@ -123,6 +123,7 @@ export function criticalPath(design: Design, scope: Scope, delays: Map<string, n
             return { name, bits: lanes };
           }
           let index = i;
+          if (type === '$demux' && name === 'A') index %= aWidth;
           if (type === '$slice') index += parseInt(params.OFFSET ?? '0', 2);
           if (type === '$concat' && name === 'B') index -= aWidth;
           const signExtend = /^(\$pos|\$not)$/.test(type) ? parseInt(params.A_SIGNED, 2)

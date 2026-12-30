@@ -410,6 +410,19 @@ await test('$bmux selects in Yosys bit order and merges X/Z alternatives bit by 
   assert.deepEqual(result(['0', 'x']), ['x', 'x']);
 });
 
+await test('$demux routes data to one slice and merges only possible X/Z selections', () => {
+  const evaluate = makeCell({ id: 'demux', name: 'demux', type: '$demux', pins: [
+    { name: 'A', direction: 'input', bits: [0, 1, 2] },
+    { name: 'S', direction: 'input', bits: [3, 4] },
+    { name: 'Y', direction: 'output', bits: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] },
+  ] });
+  const data: Vector = ['1', '0', 'z'];
+  const result = (select: Vector) => evaluate(name => name === 'A' ? data : select, {}).Y.join('');
+  assert.equal(result(['1', '0']), '00010z000000');
+  assert.equal(result(['x', '1']), '000000x0xx0x');
+  assert.equal(result(['0', 'z']), 'x0x000x0x000');
+});
+
 await test('orthogonal wiring distinguishes crossings and fanout and never shares a segment', () => {
   const terminal = (x: number, y: number, side: Terminal['side']): Terminal => ({ point: { x, y }, side });
   const terminals = [
