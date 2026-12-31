@@ -2248,7 +2248,7 @@ endmodule`);
   await key('F9');
   await wait("!!document.querySelector('.breakpoint-glyph')", 'editor breakpoint can be added again');
   await evaluate("(() => { const backend = document.getElementById('simulator-backend'); backend.value='iverilog'; backend.dispatchEvent(new Event('change')); document.getElementById('synthesize').click(); })()");
-  await wait("document.getElementById('status').textContent.includes('external.vcd') && !!document.querySelector('#schematic svg[aria-label=project_top]') && document.querySelector('.watch-name')?.textContent.includes('clk') && !document.getElementById('synthesize').disabled", 'unified external backend synth keeps schematic and waveform');
+  await wait("document.getElementById('status').textContent.includes('external.vcd') && !!document.querySelector('#schematic svg[aria-label=project_top]') && document.querySelector('.watch-name')?.textContent.includes('clk') && document.getElementById('signals').textContent.includes('VCD') && !document.getElementById('synthesize').disabled", 'unified external backend synth keeps schematic and waveform');
   await evaluate("(() => { const backend = document.getElementById('simulator-backend'); backend.value='internal'; backend.dispatchEvent(new Event('change')); })()");
   console.log('OK top simulator selector runs external backend while keeping schematic and waveform');
   ipcMain.removeHandler('vivado');

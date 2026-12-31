@@ -153,7 +153,10 @@ export async function startVivadoDebug(sources: Source[], options: VivadoDebugSt
     const compileArgs = [...(options.standard === '1364-2005' ? [] : ['-sv'])];
     for (const directory of includes) compileArgs.push('-i', directory);
     for (const define of options.defines) compileArgs.push('-d', define);
-    compileArgs.push(...inputs);
+    const absoluteFiles = inputs.map(input => join(workspace!, input).replaceAll('\\', '/'));
+    compileArgs.push(...absoluteFiles);
+    const debugFiles = new Map<string, string>();
+    for (const [key, relative] of relativeByPath) debugFiles.set(key, join(workspace!, relative).replaceAll('\\', '/'));
     const compile = await run(xvlog, compileArgs, workspace, environment, { timeout: options.timeoutMs });
     const logParts = [`[xvlog] ${xvlog} ${compileArgs.join(' ')}`, compile.log];
     if (compile.code !== 0) return { ok: false, log: logParts.join('\n') };
@@ -168,7 +171,7 @@ export async function startVivadoDebug(sources: Source[], options: VivadoDebugSt
     const sessionId = 'vsim-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
     const session: DebugSession = {
       id: sessionId, child, workspace, buffer: '', queue: Promise.resolve(), nextId: 0,
-      breakpoints: 0, closed: false, relativeByPath, timeoutMs: options.timeoutMs,
+      breakpoints: 0, closed: false, relativeByPath: debugFiles, timeoutMs: options.timeoutMs,
     };
     sessions.set(sessionId, session);
     child.stdout?.setEncoding('utf8').on('data', (data: string) => handleData(session, data));

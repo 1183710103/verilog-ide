@@ -2233,10 +2233,11 @@ function displayVcd(text: string, fileName: string, baseDesign?: Design) {
   let nextDesign: Design;
   let rootScopeId: string;
   if (baseDesign) {
+    const vcdScopeId = JSON.stringify([...JSON.parse(baseDesign.root), `VCD · ${fileName}`]);
     nextDesign = {
       ...baseDesign,
       signals: [...baseDesign.signals, ...signals],
-      scopes: [...baseDesign.scopes, { id: scopeId, label: fileName, parts: [], signalIds: signals.map(signal => signal.id) }],
+      scopes: [...baseDesign.scopes, { id: vcdScopeId, label: `VCD · ${fileName}`, parts: [], signalIds: signals.map(signal => signal.id) }],
       bitCount: offset + addedBits,
     };
     // Map testbench/RTL signals in the VCD to the synthesized schematic
@@ -2737,7 +2738,7 @@ button('debug-run').onclick = async () => {
       await refreshDebugValues();
       if (!response) break;
       const text = (response.log + ' ' + (response.error ?? '')).toLowerCase();
-      if (/breakpoint|break.*hit|hit.*break/.test(text)) { status(message('debugBreakpointHit')); break; }
+      if (/break\s*point|breakpoint|break.*hit|hit.*break|stopped at/.test(text)) { status(message('debugBreakpointHit')); break; }
       if (/simulation.*(?:finish|complete)|finished|end of simulation/.test(text)) { status(message('debugFinished')); break; }
       if (!response.ok) break;
     }
