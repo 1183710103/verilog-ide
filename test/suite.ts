@@ -4,6 +4,8 @@ import { diagnosticMessage } from '../src/diagnostic-message';
 import { diagnosticZh } from '../src/diagnostic-zh';
 import { moduleRanges, fileKind } from '../src/source-editor';
 import { readFolder } from '../src/folder';
+import { formatVerilog } from '../src/formatter';
+import { extractVerilogSymbols, isInsideCommentOrString, verilogKeywords, verilogSnippets, verilogSystemTasks } from '../src/verilog-support';
 import { checkStorage, type Memory } from '../src/memory';
 import { parseWords, importWords, exportWords } from '../src/memory-file';
 import assert from 'node:assert/strict';
@@ -50,6 +52,87 @@ await test('source breadcrumbs skip comments, strings and definitions and keep u
   assert.equal(text.slice(ranges[1].start, ranges[1].end), 'module \\cpu.core ; endmodule');
   assert.equal(ranges[2].end, text.length);
   assert.deepEqual(['mod.sv', 'code.V', 'defs.svh', 'defs.vh', 'other'].map(fileKind), ['SV', 'V', 'SVH', 'VH', 'HDL']);
+});
+
+await test('Verilog formatter indents modules, port lists, blocks, case and generate constructs', () => {
+  const messy = [
+    '`timescale 1ns / 1ps',
+    'module top(',
+    'input logic clk,',
+    'input logic [7:0] din,',
+    'output logic [7:0] dout',
+    ');',
+    '// keep comment indentation inside the block',
+    'always_ff @(posedge clk) begin',
+    'if (din) begin',
+    'dout <= din;',
+    'end else begin',
+    `dout <= '0;`,
+    'end',
+    'end',
+    'generate',
+    'for (genvar i = 0; i < 2; i++) begin : gen',
+    'assign dout[i] = din[i];',
+    'end',
+    'endgenerate',
+    'assign dout = foo(',
+    'din,',
+    '~din',
+    ');',
+    'endmodule',
+  ].join('\n');
+  const formatted = formatVerilog(messy);
+  const lines = formatted.split('\n');
+  assert.equal(lines[0], '`timescale 1ns / 1ps');
+  assert.equal(lines[1], 'module top(');
+  assert.match(lines[2], /^    input logic clk,$/);
+  assert.equal(lines[5], ');');
+  assert.match(lines[7], /^    always_ff @\(posedge clk\) begin$/);
+  assert.match(lines[8], /^        if \(din\) begin$/);
+  assert.match(lines[9], /^            dout <= din;$/);
+  assert.match(lines[10], /^        end else begin$/);
+  assert.match(lines[13], /^    end$/);
+  assert.match(lines[14], /^    generate$/);
+  assert.match(lines[15], /^        for \(genvar i = 0; i < 2; i\+\+\) begin : gen$/);
+  assert.match(lines[16], /^            assign dout\[i\] = din\[i\];$/);
+  assert.match(lines[17], /^        end$/);
+  assert.match(lines[18], /^    endgenerate$/);
+  assert.match(lines[19], /^    assign dout = foo\($/);
+  assert.match(lines[20], /^        din,$/);
+  assert.match(lines[22], /^    \);$/);
+  assert.match(lines.at(-2)!, /^endmodule$/);
+  assert.equal(formatVerilog(formatted), formatted, 'formatter is idempotent');
+  assert.equal(formatVerilog('module m;\r\ninitial begin\r\nend\r\nendmodule\r\n').includes('\r\n'), true, 'preserves CRLF for Windows files');
+  assert.equal(formatVerilog(''), '');
+});
+
+await test('Verilog completion metadata and symbol extraction cover declarations and comments', () => {
+  const source = [
+    '// wire fake_comment;',
+    'module demo #(parameter int WIDTH = 8) (',
+    '    input  logic clk,',
+    '    input  logic [WIDTH-1:0] din,',
+    '    output logic [WIDTH-1:0] dout',
+    ');',
+    'typedef enum logic [1:0] { IDLE, RUN } state_t;',
+    'function automatic logic [WIDTH-1:0] invert(input logic [WIDTH-1:0] value);',
+    '    return ~value;',
+    'endfunction',
+    'endmodule',
+  ].join('\n');
+  const symbols = extractVerilogSymbols(source);
+  const names = new Set(symbols.map(symbol => symbol.name));
+  for (const name of ['demo', 'WIDTH', 'clk', 'din', 'dout', 'state_t', 'IDLE', 'RUN', 'invert', 'value']) assert(names.has(name), name);
+  assert(!names.has('fake_comment'));
+  assert(symbols.some(symbol => symbol.kind === 'port' && symbol.name === 'clk'));
+  assert(symbols.some(symbol => symbol.kind === 'parameter' && symbol.name === 'WIDTH'));
+  assert(verilogKeywords.some(item => item.word === 'always_ff'));
+  assert(verilogSystemTasks.some(item => item.name === '$display'));
+  assert(verilogSnippets.some(item => item.label === 'always_ff'));
+  assert.equal(isInsideCommentOrString('a /* b */ c', 5), true);
+  assert.equal(isInsideCommentOrString('a /* b */ c', 12), false);
+  assert.equal(isInsideCommentOrString('assign x = "//";', 13), true);
+  assert.equal(isInsideCommentOrString('assign x = "//";', 16), false);
 });
 
 await test('readFolder recursively loads HDL sources and skips hidden or dependency directories', async () => {

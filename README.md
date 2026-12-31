@@ -43,7 +43,17 @@
 
 - `Ctrl+P` 快速打开文件，`Ctrl+Shift+F` 在当前打开的文件中搜索内容，`F12` 跳转到光标所在模块的定义。搜索结果可直接点击跳转到对应行列。
 - 编辑器标题栏显示当前文件和模块，`F12` 跳转、诊断跳转和项目搜索共用同一套位置恢复。
+- 支持 Verilog/SystemVerilog 代码格式化：按 `Shift+Alt+F`，或在编辑器右键菜单选择「格式化文档」。格式化会按 `module`、`begin/end`、`case`、`generate`、`function/task` 等结构缩进，整理端口列表和跨行括号，并保留注释、字符串、预处理器指令以及 Windows CRLF 换行。
+- 输入时提供上下文代码补全：Verilog/SystemVerilog 关键字、常用系统任务和函数（`$display`、`$clog2`、`$readmemh` 等）、编译指令、模块、端口、信号、参数、枚举成员和函数/任务；`module`、`always_ff`、`always_comb`、`case`、`generate`、`testbench` 等可直接插入代码模板。`$` 和 `` ` `` 会触发对应类别的提示。
+- 悬停在关键字、系统任务或声明上可查看说明与签名；输入系统任务括号或逗号时显示参数签名提示。
 - 日志面板支持按文本筛选和导出当前日志；波形面板的导出按钮可将当前设计在仿真时长内的所有信号导出为 VCD 文件。
+
+### Windows 使用说明
+
+- 本工具面向 Windows 和 Linux 桌面环境，文件树、最近项目、项目配置、VCD 导出和外部修改检测均按原生路径处理；Windows 路径可以使用反斜杠输入，项目配置内部统一保存为可移植路径。
+- Windows 使用 `Ctrl` 快捷键（例如 `Ctrl+O`、`Ctrl+S`、`Ctrl+P`、`Ctrl+Shift+F`），格式化快捷键为 `Shift+Alt+F`。
+- 项目配置文件 `.verilog-ide.json` 位于项目根目录，可随项目一起提交；删除该文件只会丢失项目级排除列表和设置，不会修改 HDL 源文件。
+- 导出的 VCD 文件名会过滤 Windows 不允许的字符，换行格式按源文件原有 CRLF/LF 保留。
 
 ### 综合模板和 Yosys 脚本
 

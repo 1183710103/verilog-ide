@@ -31,7 +31,17 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 
 - `Ctrl+P` quickly opens a file, `Ctrl+Shift+F` searches the open files, and `F12` jumps to the module definition under the cursor. Clicking a search result jumps to its line and column.
 - The editor header shows the current file and module. Definition jumps, diagnostic navigation and project search all restore editor positions.
+- Verilog/SystemVerilog formatting is available with `Shift+Alt+F` or **Format Document** in the editor context menu. It indents modules, `begin/end`, `case`, `generate`, functions and tasks, aligns port lists and continuation parentheses, and preserves comments, strings, preprocessor directives and Windows CRLF line endings.
+- Context-aware completion suggests Verilog/SystemVerilog keywords, common system tasks and functions (`$display`, `$clog2`, `$readmemh`, ...), compiler directives, modules, ports, signals, parameters, enum members, functions and tasks. Templates are available for `module`, `always_ff`, `always_comb`, `case`, `generate`, `testbench` and more. `$` and `` ` `` trigger the relevant groups.
+- Hover over keywords, system tasks or declarations for descriptions and signatures; signature help appears inside system task argument lists.
 - The log panel supports filtering and exporting the current log. The waveform toolbar exports all design signals over the simulation duration as a VCD file.
+
+## Windows notes
+
+- The workbench handles native Windows paths for the file tree, recent projects, project configuration, VCD export and external-change detection. Backslashes can be typed in relative-path dialogs; project configuration stores portable paths.
+- Use `Ctrl` shortcuts on Windows (`Ctrl+O`, `Ctrl+S`, `Ctrl+P`, `Ctrl+Shift+F`); formatting is `Shift+Alt+F`.
+- `.verilog-ide.json` in the project root stores project-level excluded files and settings and can be committed with the project. Removing it does not modify HDL sources.
+- Exported VCD names are sanitized for Windows and preserve the source file's CRLF or LF line endings.
 
 ## Synthesis templates and Yosys scripts
 

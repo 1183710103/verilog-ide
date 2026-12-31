@@ -154,7 +154,7 @@ function exportVcd(request: Request, end: number, stepPs: number) {
     simulation.advance(end, limit);
     if (simulation.computed === before) break;
   }
-  const name = (simulation.design.root || 'waveform') + '.vcd';
+  const name = ((simulation.design.root || 'waveform').replace(/[^A-Za-z0-9_.-]/g, '_') || 'waveform') + '.vcd';
   worker.postMessage({ type: 'vcd', version: request.version, content: buildVcd(simulation, end, stepPs, name), name } satisfies VcdResult);
 }
 

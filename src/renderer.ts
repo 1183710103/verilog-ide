@@ -17,6 +17,8 @@ import { criticalPath } from './critical-path';
 import type { Duration } from './simulation';
 import { Waveform } from './wave';
 import { bindModulePath, createTab, fileKind, moduleRanges } from './source-editor';
+import { formatVerilog } from './formatter';
+import { extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
 import { bindSynthesisSettings } from './synthesis-settings';
 import { bindWorkspace } from './workspace';
 
@@ -120,6 +122,187 @@ const editor = monaco.editor.create(el('editor'), {
   fontFamily: 'Consolas, Liberation Mono, monospace', padding: { top: 9 }, scrollBeyondLastLine: false,
 });
 bindModulePath(editor, el('source-module'));
+
+const completionKinds: Record<string, monaco.languages.CompletionItemKind> = {
+  module: monaco.languages.CompletionItemKind.Module,
+  interface: monaco.languages.CompletionItemKind.Interface,
+  package: monaco.languages.CompletionItemKind.Module,
+  program: monaco.languages.CompletionItemKind.Module,
+  class: monaco.languages.CompletionItemKind.Class,
+  port: monaco.languages.CompletionItemKind.Variable,
+  signal: monaco.languages.CompletionItemKind.Variable,
+  parameter: monaco.languages.CompletionItemKind.Constant,
+  typedef: monaco.languages.CompletionItemKind.TypeParameter,
+  function: monaco.languages.CompletionItemKind.Function,
+  task: monaco.languages.CompletionItemKind.Method,
+};
+function tokenAt(model: monaco.editor.ITextModel, position: monaco.Position) {
+  const line = model.getLineContent(position.lineNumber);
+  const column = position.column - 1;
+  const pattern = /[$`A-Za-z_][\w$]*/g;
+  for (const match of line.matchAll(pattern)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (column >= start && column <= end) {
+      return { token: match[0], range: { startLineNumber: position.lineNumber, startColumn: start + 1, endLineNumber: position.lineNumber, endColumn: end + 1 } };
+    }
+  }
+  return undefined;
+}
+const systemTaskByName = new Map(verilogSystemTasks.map(task => [task.name, task]));
+const directiveByName = new Map(verilogDirectives.map(item => [item.word, item]));
+const keywordByName = new Map(verilogKeywords.map(item => [item.word, item]));
+
+monaco.languages.registerCompletionItemProvider('verilog', {
+  triggerCharacters: ['$', '`', '.'],
+  provideCompletionItems(model, position) {
+    const offset = model.getOffsetAt(position);
+    if (isInsideCommentOrString(model.getValue(), offset)) return { suggestions: [] };
+    const lineText = model.getLineContent(position.lineNumber);
+    const before = lineText.slice(0, position.column - 1);
+    const prefix = before.match(/[$`A-Za-z_][\w$]*$/)?.[0] ?? '';
+    const startColumn = position.column - prefix.length;
+    const range = { startLineNumber: position.lineNumber, startColumn, endLineNumber: position.lineNumber, endColumn: position.column };
+    const suggestions: monaco.languages.CompletionItem[] = [];
+    const seen = new Set<string>();
+    const add = (item: monaco.languages.CompletionItem) => {
+      const key = item.label + ':' + item.kind;
+      if (seen.has(key)) return;
+      seen.add(key);
+      suggestions.push(item);
+      return item;
+    };
+    const includeSystem = !prefix || prefix.startsWith('$');
+    const includeDirectives = !prefix || prefix.startsWith('`');
+    const includeLanguage = !prefix || !prefix.startsWith('$') && !prefix.startsWith('`');
+
+    if (includeLanguage) {
+      const symbols = new Map<string, ReturnType<typeof extractVerilogSymbols>[number]>();
+      for (const symbol of extractVerilogSymbols(model.getValue())) symbols.set(symbol.name, symbol);
+      for (const file of files.values()) {
+        for (const symbol of extractVerilogSymbols(file.model.getValue())) {
+          if (['module', 'interface', 'package', 'program', 'class'].includes(symbol.kind) && !symbols.has(symbol.name)) symbols.set(symbol.name, symbol);
+        }
+      }
+      for (const symbol of symbols.values()) {
+        if (symbol.kind === 'module' || symbol.kind === 'interface' || symbol.kind === 'package' || symbol.kind === 'program' || symbol.kind === 'class') continue;
+        add({
+          label: symbol.name, kind: completionKinds[symbol.kind] ?? monaco.languages.CompletionItemKind.Variable,
+          insertText: symbol.name, detail: symbol.detail, sortText: '0_' + symbol.name,
+          documentation: { value: '```verilog\n' + symbol.detail + '\n```' },
+          range,
+        });
+      }
+      for (const symbol of symbols.values()) {
+        if (!['module', 'interface', 'package', 'program', 'class'].includes(symbol.kind)) continue;
+        add({
+          label: symbol.name, kind: completionKinds[symbol.kind] ?? monaco.languages.CompletionItemKind.Module,
+          insertText: symbol.name, detail: symbol.detail, sortText: '1_' + symbol.name,
+          documentation: { value: '```verilog\n' + symbol.detail + '\n```' },
+          range,
+        });
+      }
+      for (const snippet of verilogSnippets) {
+        add({
+          label: snippet.label, kind: monaco.languages.CompletionItemKind.Snippet,
+          insertText: snippet.insertText, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          detail: snippet.detail, sortText: '2_' + snippet.label,
+          documentation: { value: snippet.detail + '\n\n```verilog\n' + snippet.insertText.replace(/\$\{\d+:([^}]*)\}/g, '$1').replace(/\$\{\d+\}/g, '') + '\n```' },
+          range,
+        });
+      }
+      for (const keyword of verilogKeywords) {
+        add({
+          label: keyword.word, kind: monaco.languages.CompletionItemKind.Keyword,
+          insertText: keyword.word, detail: 'Verilog keyword', sortText: '3_' + keyword.word,
+          documentation: { value: keyword.description }, range,
+        });
+      }
+    }
+    if (includeDirectives) {
+      for (const directive of verilogDirectives) {
+        add({
+          label: directive.word, kind: monaco.languages.CompletionItemKind.Keyword,
+          insertText: directive.word, detail: 'Compiler directive', sortText: '2_' + directive.word,
+          documentation: { value: directive.description }, range,
+        });
+      }
+    }
+    if (includeSystem) {
+      for (const task of verilogSystemTasks) {
+        add({
+          label: task.name, kind: monaco.languages.CompletionItemKind.Function,
+          insertText: task.name, detail: task.signature, sortText: '1_' + task.name,
+          documentation: { value: '```verilog\n' + task.signature + '\n```\n\n' + task.description }, range,
+        });
+      }
+    }
+    return { suggestions };
+  },
+});
+
+monaco.languages.registerHoverProvider('verilog', {
+  provideHover(model, position) {
+    const offset = model.getOffsetAt(position);
+    if (isInsideCommentOrString(model.getValue(), offset)) return null;
+    const found = tokenAt(model, position);
+    if (!found) return null;
+    const task = systemTaskByName.get(found.token);
+    if (task) return { range: found.range, contents: [{ value: '```verilog\n' + task.signature + '\n```' }, { value: task.description }] };
+    const directive = directiveByName.get(found.token);
+    if (directive) return { range: found.range, contents: [{ value: '**' + directive.word + '** — ' + directive.description }] };
+    const keyword = keywordByName.get(found.token);
+    if (keyword) return { range: found.range, contents: [{ value: '**' + keyword.word + '** — ' + keyword.description }] };
+    const symbols = [...extractVerilogSymbols(model.getValue()), ...Array.from(files.values()).flatMap(file => extractVerilogSymbols(file.model.getValue()))];
+    const symbol = symbols.find(item => item.name === found.token);
+    if (symbol) return { range: found.range, contents: [{ value: '```verilog\n' + symbol.detail + '\n```' }] };
+    return null;
+  },
+});
+
+monaco.languages.registerSignatureHelpProvider('verilog', {
+  signatureHelpTriggerCharacters: ['(', ','],
+  provideSignatureHelp(model, position) {
+    const offset = model.getOffsetAt(position);
+    if (isInsideCommentOrString(model.getValue(), offset)) return null;
+    const text = model.getValue().slice(0, offset);
+    let depth = 0;
+    let start = -1;
+    for (let index = text.length - 1; index >= 0; index--) {
+      const char = text[index];
+      if (char === ')') depth++;
+      else if (char === '(') {
+        if (depth === 0) { start = index; break; }
+        depth--;
+      }
+    }
+    if (start < 0) return null;
+    const name = text.slice(0, start).match(/([$`A-Za-z_][\w$]*)\s*$/)?.[1];
+    const task = name ? systemTaskByName.get(name) : undefined;
+    if (!task || !name) return null;
+    const argsText = text.slice(start + 1);
+    let activeParameter = 0;
+    let parens = 0;
+    for (const char of argsText) {
+      if (char === '(' || char === '[' || char === '{') parens++;
+      else if (char === ')' || char === ']' || char === '}') parens--;
+      else if (char === ',' && parens === 0) activeParameter++;
+    }
+    const parameters = task.signature.replace(/^[^(]*\(/, '').replace(/\)\s*;?$/, '').split(',')
+      .filter(Boolean).map(label => ({ label: label.trim() }));
+    if (parameters.length) activeParameter = Math.min(activeParameter, parameters.length - 1);
+    return { value: { signatures: [{ label: task.signature, documentation: task.description, parameters }], activeSignature: 0, activeParameter }, dispose() {} };
+  },
+});
+
+monaco.languages.registerDocumentFormattingEditProvider('verilog', {
+  provideDocumentFormattingEdits(model) {
+    const formatted = formatVerilog(model.getValue());
+    if (formatted === model.getValue()) return [];
+    return [{ range: model.getFullModelRange(), text: formatted }];
+  },
+});
+
 // Monaco already contributes Cut, Copy and Paste to its editor context menu.
 for (const [command, label, order] of [
   ['undo', 'undo', -2], ['redo', 'redo', -1], ['deleteRight', 'delete', 5], ['editor.action.selectAll', 'selectAll', 6],
