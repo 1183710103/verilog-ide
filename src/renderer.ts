@@ -8,15 +8,15 @@ import { errorMessage, getLocale, isEnglish, localeStorageKey, message, setLocal
 import type { Message, MessageKey } from './i18n';
 import { compile, formatValue, parseValue, radixShort } from './design';
 import type { Design, Part, Radix, Signal, Vector } from './design';
-import type { BuildOptions, Desktop, Diagnostic, Source } from './protocol';
+import type { BuildOptions, Desktop, Diagnostic, OpenResult, ProjectConfig, Source } from './protocol';
 import { Schematic } from './schematic';
 import { bindPaletteEditor } from './palette-editor';
-import type { Frame, Request } from './sim-worker';
+import type { Frame, Request, VcdResult } from './sim-worker';
 import { defaultDelay } from './simulation';
 import { criticalPath } from './critical-path';
 import type { Duration } from './simulation';
 import { Waveform } from './wave';
-import { bindModulePath, createTab, fileKind } from './source-editor';
+import { bindModulePath, createTab, fileKind, moduleRanges } from './source-editor';
 import { bindSynthesisSettings } from './synthesis-settings';
 import { bindWorkspace } from './workspace';
 
@@ -38,8 +38,12 @@ const languageChoices = languageMenu.querySelectorAll('button');
 let selectedMode: BuildOptions['mode'] = 'rtl';
 const settings = bindSynthesisSettings(() => selectedMode, mode => {
   setModeTab(mode);
+  persistSoon();
   inputsChanged();
-}, queueLint);
+}, () => {
+  queueLint();
+  persistSoon();
+});
 
 const sample = `module counter (
     input  logic       clk,
@@ -80,8 +84,37 @@ monaco.editor.defineTheme('workbench', {
     'editorBracketMatch.background': '#283b5166', 'editorBracketMatch.border': '#57708a',
   },
 });
+monaco.editor.defineTheme('workbench-light', {
+  base: 'vs', inherit: true,
+  rules: [
+    { token: 'keyword', foreground: '7C3AED' },
+    ...['input', 'output', 'inout', 'wire', 'logic', 'reg', 'bit', 'int', 'integer', 'signed', 'unsigned', 'tri']
+      .map(name => ({ token: 'keyword.' + name, foreground: '1D4ED8' })),
+    { token: 'number', foreground: 'B45309' },
+    { token: 'identifier', foreground: '162232' },
+    { token: 'comment', foreground: '5F7F74' },
+    { token: 'string', foreground: '9A5B13' },
+  ],
+  colors: {
+    'editor.background': '#ffffff', 'editor.foreground': '#162232',
+    'editorLineNumber.foreground': '#6b7c93', 'editorLineNumber.activeForeground': '#162232',
+    'editor.lineHighlightBackground': '#f0f5fb', 'editor.lineHighlightBorder': '#00000000',
+    'editorCursor.foreground': '#087f6d', 'editor.selectionBackground': '#b9d9f5',
+    'editorBracketMatch.background': '#d8e9f7', 'editorBracketMatch.border': '#7a9bbd',
+  },
+});
+const themeKey = 'verilog-ide-theme';
+let currentTheme: 'dark' | 'light' = 'dark';
+try { if (localStorage.getItem(themeKey) === 'light') currentTheme = 'light'; } catch { /* Default dark. */ }
+function applyTheme(theme: 'dark' | 'light') {
+  currentTheme = theme;
+  document.documentElement.dataset.theme = theme;
+  monaco.editor.setTheme(theme === 'light' ? 'workbench-light' : 'workbench');
+  try { localStorage.setItem(themeKey, theme); } catch { /* Session theme. */ }
+}
+applyTheme(currentTheme);
 const editor = monaco.editor.create(el('editor'), {
-  model: null, theme: 'workbench', automaticLayout: true, fontSize: 13, lineHeight: 22,
+  model: null, theme: currentTheme === 'light' ? 'workbench-light' : 'workbench', automaticLayout: true, fontSize: 13, lineHeight: 22,
   minimap: { enabled: false }, lineNumbersMinChars: 3, renderLineHighlight: 'all',
   matchBrackets: 'near', guides: { indentation: false },
   fontFamily: 'Consolas, Liberation Mono, monospace', padding: { top: 9 }, scrollBeyondLastLine: false,
@@ -101,11 +134,18 @@ interface FileTab {
   model: monaco.editor.ITextModel;
   saved: string;
   dirty: boolean;
+  enabled: boolean;
   tab: ReturnType<typeof createTab>;
   view?: monaco.editor.ICodeEditorViewState | null;
 }
 const files = new Map<string, FileTab>();
 let active: string;
+let projectRoot: string | undefined;
+let selectedTreePath: string | undefined;
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+const collapsedTrees = new Set<string>();
+const warnedExternal = new Map<string, number>();
+let pendingSimulation: Record<string, unknown> | undefined;
 let revision = 0;
 let lintGeneration = 0;
 let lintDiagnostics: Diagnostic[] = [];
@@ -258,7 +298,10 @@ function status(content: Message | string, error = false) {
   el('notice').dataset.tone = error ? 'error' : success ? 'success' : 'info';
 }
 
-function snapshot() { return [...files.values()].map(({ source, model }) => ({ ...source, text: model.getValue() })); }
+function snapshot() {
+  return [...files.values()].filter(file => file.enabled).map(({ source, model }) => ({ ...source, text: model.getValue() }));
+}
+function enabledFiles() { return [...files.values()].filter(file => file.enabled); }
 function addFile(source: Source) {
   const existing = [...files.values()].find(file => source.path && file.source.path === source.path);
   if (existing) return existing.source.id;
@@ -267,7 +310,7 @@ function addFile(source: Source) {
   // Monaco treats module/endmodule as brackets. Keep their keyword colors in each file.
   model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } });
   const file: FileTab = {
-    source, model, saved: model.getValue(), dirty: false,
+    source, model, saved: model.getValue(), dirty: false, enabled: true,
     tab: createTab(source, () => switchTab(source.id), () => closeTab(file)),
   };
   files.set(source.id, file);
@@ -295,6 +338,7 @@ function switchTab(id: string) {
 }
 function renderTabs() {
   for (const file of files.values()) file.tab.update(file.source.id === active, file.dirty);
+  renderTree();
   const current = files.get(active);
   el('source-language').hidden = el('source-path').hidden = !current;
   if (!current) return;
@@ -303,6 +347,35 @@ function renderTabs() {
   el('source-filename').textContent = name;
   el('source-filename').title = path ?? name;
   el('source-language').textContent = kind === 'HDL' ? kind : kind.startsWith('S') ? 'SystemVerilog' : 'Verilog';
+}
+function persistSoon() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => { persistAll(); }, 400);
+}
+function persistAll() {
+  try {
+    localStorage.setItem('verilog-ide-settings-v1', JSON.stringify(settings.serialize()));
+    localStorage.setItem('verilog-ide-session-v1', JSON.stringify({
+      paths: [...files.values()].flatMap(file => file.source.path ? [file.source.path] : []),
+      projectRoot,
+      activeFile: files.get(active)?.source.path,
+    }));
+  } catch { /* Storage can be unavailable in private or restricted sessions. */ }
+  const root = projectRoot;
+  if (!root) return;
+  const config: ProjectConfig = {
+    version: 1,
+    openFiles: [...files.values()].flatMap(file => file.source.path ? [file.source.path] : []),
+    disabledFiles: [...files.values()].filter(file => !file.enabled).flatMap(file => file.source.path ? [file.source.path] : []),
+    activeFile: files.get(active)?.source.path,
+    settings: settings.serialize(),
+    simulation: {
+      stepPs, period, end, watched: [...watched],
+      delays: Object.fromEntries(cellDelays), clocks: Object.fromEntries(clockOverrides),
+      view: { start: viewStart, span: viewSpan },
+    },
+  };
+  void window.desktop.saveProject(root, config).catch(() => { /* Project folder may be read-only. */ });
 }
 function disposeFile(file: FileTab) {
   files.delete(file.source.id);
@@ -321,6 +394,7 @@ function closeTab(file: FileTab) {
     else { active = ''; editor.setModel(null); renderTabs(); }
   }
   inputsChanged();
+  persistSoon();
 }
 function renderSynthesisStatus() {
   const stale = !!design && buildRevision !== revision;
@@ -375,8 +449,10 @@ async function save(as = false) {
     file.source.name = path.split(/[\\/]/).at(-1)!;
     file.saved = text;
     file.dirty = file.model.getValue() !== text;
+    await refreshFileStat(file);
     renderTabs();
     inputsChanged();
+    persistSoon();
     status(message('savedFile', { name: file.source.name }));
   } catch (error) { status(errorMessage(error), true); }
 }
@@ -400,6 +476,10 @@ function queueLint() {
   }
   if (!files.size) {
     lintStatus('');
+    return;
+  }
+  if (!enabledFiles().length) {
+    lintStatus(message('allFilesExcluded'));
     return;
   }
   if (!settings.liveLint) {
@@ -503,6 +583,7 @@ const memory = memoryEditor({
   },
 });
 async function synthesize(images?: BuildOptions['images']) {
+  if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
   if (!images && memory.changed() && !window.confirm(t('memoryReset'))) {
     if (builtMode) setModeTab(builtMode);
     return;
@@ -547,6 +628,29 @@ async function synthesize(images?: BuildOptions['images']) {
       clockOverrides.clear(); cellDelays.clear();
       displayRadices.clear();
     }
+    let applySimulation = false;
+    if (pendingSimulation) {
+      const saved = pendingSimulation as { watched?: unknown; delays?: Record<string, unknown>; clocks?: Record<string, unknown>; view?: { start?: unknown; span?: unknown } };
+      if (Array.isArray(saved.watched)) {
+        const valid = saved.watched.filter((id): id is string => typeof id === 'string' && !!signalsById.get(id)?.bits);
+        if (valid.length) watched = new Set(valid);
+      }
+      if (saved.delays && typeof saved.delays === 'object') {
+        cellDelays.clear();
+        const types = new Set(design.cells.map(cell => cell.type));
+        for (const [type, value] of Object.entries(saved.delays)) if (types.has(type) && typeof value === 'number') cellDelays.set(type, value);
+      }
+      if (saved.clocks && typeof saved.clocks === 'object') {
+        clockOverrides.clear();
+        for (const [id, value] of Object.entries(saved.clocks)) if (signalsById.has(id) && typeof value === 'number') clockOverrides.set(id, value);
+      }
+      if (saved.view && Number.isSafeInteger(saved.view.start) && Number.isSafeInteger(saved.view.span)) {
+        viewSpan = Math.max(1, Math.min(end, saved.view.span as number));
+        viewStart = Math.max(0, Math.min(end - viewSpan, saved.view.start as number));
+      }
+      pendingSimulation = undefined;
+      applySimulation = true;
+    }
     frame = undefined;
     chipType = ''; simulationError = '';
     renderSynthesisStatus();
@@ -555,6 +659,10 @@ async function synthesize(images?: BuildOptions['images']) {
     updateNavigation();
     draw();
     request({ type: 'load', design, timing: simTiming() });
+    if (applySimulation) {
+      if (cellDelays.size) request({ type: 'delays', values: Object.fromEntries(cellDelays) });
+      for (const [id, value] of clockOverrides) request({ type: 'clock', id, period: value });
+    }
     status(message('synthDone', { count: design.cells.length }));
   } catch (error) {
     if (synthesisQueued) return;
@@ -878,10 +986,26 @@ function renderCriticalPath() {
   }
 }
 
+function downloadFile(name: string, content: string, type = 'text/plain') {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 function bindWorker() {
-  worker.onmessage = ({ data }: MessageEvent<Frame>) => {
-    if (data.version !== version) return;
-    pendingFrame = data;
+  worker.onmessage = ({ data }: MessageEvent<Frame | VcdResult>) => {
+    if ('type' in data && data.type === 'vcd') {
+      if (data.version !== version) return;
+      if (!data.content) { status(message('vcdFailed'), true); return; }
+      downloadFile(data.name, data.content);
+      status(message('vcdExported', { name: data.name }));
+      return;
+    }
+    const frameData = data as Frame;
+    if (frameData.version !== version) return;
+    pendingFrame = frameData;
     if (framePaint) return;
     framePaint = requestAnimationFrame(() => {
       framePaint = 0;
@@ -1200,6 +1324,364 @@ function discardUnchangedDemo() {
   if (demo && !demo.dirty) disposeFile(demo);
 }
 
+const recentKey = 'verilog-ide-recent-v1';
+const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+const normalizePath = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '');
+function relativePath(path: string) {
+  if (!projectRoot) return basename(path);
+  const root = normalizePath(projectRoot) + '/';
+  const normalized = normalizePath(path);
+  return normalized.startsWith(root) ? normalized.slice(root.length) : normalized;
+}
+function absolutePath(relative: string) {
+  const base = normalizePath(projectRoot ?? '');
+  return base + '/' + relative.replace(/^[\\/]+/, '');
+}
+function readRecent(): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(recentKey) ?? '[]');
+    return Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
+  } catch { return []; }
+}
+function addRecent(path: string) {
+  if (!path) return;
+  const next = [path, ...readRecent().filter(item => item !== path)].slice(0, 8);
+  try { localStorage.setItem(recentKey, JSON.stringify(next)); } catch { /* Session only. */ }
+  renderRecent();
+}
+function renderRecent() {
+  const host = el('recent-list');
+  const items = readRecent();
+  host.replaceChildren(...items.map(path => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.textContent = basename(path);
+    item.title = path;
+    item.onclick = () => {
+      el('file-menu').hidePopover();
+      void openFromPaths([path]);
+    };
+    return item;
+  }));
+}
+
+function askEntry(titleKey: MessageKey, initial = '', noteKey?: MessageKey): Promise<string | undefined> {
+  const d = dialog('file-dialog');
+  el('file-dialog-title').textContent = t(titleKey);
+  el('file-dialog-note').textContent = noteKey ? t(noteKey) : '';
+  const field = input('file-dialog-input');
+  field.value = initial;
+  d.returnValue = '';
+  return new Promise(resolve => {
+    const done = () => {
+      d.removeEventListener('close', done);
+      const value = field.value.trim().replaceAll('\\', '/');
+      resolve(d.returnValue === 'confirm' && value ? value : undefined);
+    };
+    d.addEventListener('close', done);
+    d.showModal();
+    field.focus();
+    field.select();
+  });
+}
+
+function treeFilePath() {
+  const selected = selectedTreePath ?? files.get(active)?.source.path;
+  return selected;
+}
+
+async function refreshFileStat(file: FileTab) {
+  if (!file.source.path) return;
+  const stats = await window.desktop.statFiles([file.source.path]);
+  const info = stats[file.source.path];
+  if (info) file.source.mtimeMs = info.mtimeMs;
+}
+
+function setTreeVisible(visible: boolean) {
+  el('file-tree').hidden = !visible;
+  button('toggle-tree').setAttribute('aria-pressed', String(visible));
+}
+on('toggle-tree', 'click', () => setTreeVisible(el('file-tree').hidden));
+
+function renderTree() {
+  const host = el('tree-list');
+  const rootName = el('tree-root-name');
+  const tree = el('file-tree');
+  const values = [...files.values()];
+  if (projectRoot) {
+    tree.dataset.project = '1';
+    rootName.textContent = basename(projectRoot);
+    rootName.title = projectRoot;
+  } else {
+    delete tree.dataset.project;
+    rootName.textContent = t('files');
+    rootName.title = '';
+  }
+  const selectedPath = selectedTreePath ?? files.get(active)?.source.path;
+  const entries: { rel: string; path?: string; name: string; dir: boolean; depth: number; file?: FileTab }[] = [];
+  if (projectRoot) {
+    const dirs = new Set<string>();
+    const fileEntries = values.flatMap(file => file.source.path ? [{ rel: relativePath(file.source.path), path: file.source.path, file }] : []);
+    for (const entry of fileEntries) {
+      const parts = entry.rel.split('/');
+      for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
+    }
+    const all: typeof entries = [
+      ...[...dirs].map(rel => ({ rel, name: basename(rel), dir: true, depth: rel.split('/').length - 1, path: absolutePath(rel) })),
+      ...fileEntries.map(entry => ({ ...entry, name: basename(entry.rel), dir: false, depth: entry.rel.split('/').length - 1 })),
+    ];
+    all.sort((a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true, sensitivity: 'base' }) || Number(a.dir ? 0 : 1) - Number(b.dir ? 0 : 1));
+    const hiddenDirs = [...collapsedTrees];
+    for (const item of all) {
+      if (hiddenDirs.some(dir => item.rel === dir || item.rel.startsWith(dir + '/'))) continue;
+      entries.push(item);
+    }
+  } else {
+    for (const file of values.sort((a, b) => a.source.name.localeCompare(b.source.name))) {
+      entries.push({ rel: file.source.path ?? file.source.name, path: file.source.path, name: file.source.name, dir: false, depth: 0, file });
+    }
+  }
+  host.replaceChildren(...entries.map(entry => {
+    const row = document.createElement('div');
+    row.className = 'tree-row';
+    row.setAttribute('role', 'treeitem');
+    row.dataset.kind = entry.dir ? 'dir' : 'file';
+    if (entry.path) row.dataset.path = entry.path;
+    row.setAttribute('aria-selected', String(entry.path === selectedPath));
+    row.style.paddingLeft = (6 + entry.depth * 12) + 'px';
+    const icon = document.createElement('span');
+    icon.className = 'tree-icon';
+    icon.textContent = entry.dir ? (collapsedTrees.has(entry.rel) ? '▸' : '▾') : '';
+    if (!entry.dir && entry.file) {
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = entry.file.enabled;
+      checkbox.title = t('toggleIncluded');
+      checkbox.setAttribute('aria-label', t('toggleIncluded') + ' ' + entry.name);
+      checkbox.onclick = event => event.stopPropagation();
+      checkbox.onchange = () => {
+        entry.file!.enabled = checkbox.checked;
+        inputsChanged();
+        persistSoon();
+        status(message(entry.file!.enabled ? 'includedFile' : 'excludedFile', { name: entry.name }));
+        renderTree();
+      };
+      row.append(checkbox);
+    }
+    row.append(icon);
+    const name = document.createElement('span');
+    name.className = 'tree-name' + (!entry.dir && entry.file && !entry.file.enabled ? ' tree-excluded' : '');
+    name.textContent = entry.name;
+    name.title = entry.rel;
+    row.append(name);
+    row.onclick = () => {
+      selectedTreePath = entry.path;
+      if (entry.dir) {
+        if (collapsedTrees.has(entry.rel)) collapsedTrees.delete(entry.rel);
+        else collapsedTrees.add(entry.rel);
+      } else if (entry.file) {
+        switchTab(entry.file.source.id);
+      }
+      renderTree();
+    };
+    return row;
+  }));
+}
+
+on('tree-new-file', 'click', () => {
+  if (!projectRoot) { button('new').click(); return; }
+  void (async () => {
+    const selected = treeFilePath();
+    const isFile = selected ? [...files.values()].some(file => file.source.path === selected) : false;
+    const base = selected ? (isFile ? relativePath(selected).split('/').slice(0, -1).join('/') : relativePath(selected)) : '';
+    const defaultValue = (base ? base + '/' : '') + 'design.sv';
+    const value = await askEntry('newFileTitle', defaultValue, 'folderNameHint');
+    if (!value) return;
+    const path = absolutePath(value.endsWith('.v') || value.endsWith('.sv') || value.endsWith('.vh') || value.endsWith('.svh') ? value : value + '.sv');
+    try {
+      await window.desktop.createFile(path, '');
+      const stats = await window.desktop.statFiles([path]);
+      const source: Source = { id: crypto.randomUUID(), name: basename(path), path, text: '', mtimeMs: stats[path]?.mtimeMs };
+      const id = addFile(source);
+      switchTab(id);
+      selectedTreePath = path;
+      inputsChanged();
+      persistSoon();
+      status(message('fileCreated', { name: basename(path) }));
+    } catch (error) { status(message('fileOperationFailed', { message: translate(errorMessage(error)) }), true); }
+  })();
+});
+on('tree-new-folder', 'click', () => {
+  if (!projectRoot) return;
+  void (async () => {
+    const selected = treeFilePath();
+    const isFile = selected ? [...files.values()].some(file => file.source.path === selected) : false;
+    const base = selected && !isFile ? relativePath(selected) : selected ? relativePath(selected).split('/').slice(0, -1).join('/') : '';
+    const value = await askEntry('newFolderTitle', (base ? base + '/' : '') + 'rtl', 'folderNameHint');
+    if (!value) return;
+    try {
+      await window.desktop.createDirectory(absolutePath(value));
+      status(message('fileCreated', { name: value }));
+    } catch (error) { status(message('fileOperationFailed', { message: translate(errorMessage(error)) }), true); }
+  })();
+});
+on('tree-rename', 'click', () => {
+  if (!projectRoot) return;
+  const selected = treeFilePath();
+  if (!selected) return;
+  void (async () => {
+    const oldRel = relativePath(selected);
+    const value = await askEntry('renameTitle', oldRel, 'folderNameHint');
+    if (!value || value === oldRel) return;
+    const next = absolutePath(value);
+    try {
+      await window.desktop.renamePath(selected, next);
+      const prefix = normalizePath(selected) + '/';
+      const normalizedNext = normalizePath(next);
+      for (const file of files.values()) {
+        const path = file.source.path;
+        if (!path) continue;
+        if (normalizePath(path) === normalizePath(selected)) {
+          file.source.path = next;
+          file.source.name = basename(next);
+        } else if (normalizePath(path).startsWith(prefix)) {
+          file.source.path = normalizedNext + '/' + normalizePath(path).slice(prefix.length);
+          file.source.name = basename(file.source.path);
+        }
+      }
+      if (selectedTreePath === selected) selectedTreePath = next;
+      renderTabs();
+      inputsChanged();
+      persistSoon();
+      status(message('fileRenamed', { name: basename(next) }));
+    } catch (error) { status(message('fileOperationFailed', { message: translate(errorMessage(error)) }), true); }
+  })();
+});
+on('tree-delete', 'click', () => {
+  if (!projectRoot) return;
+  const selected = treeFilePath();
+  if (!selected) return;
+  if (!window.confirm(t('deleteConfirm', { name: basename(selected) }))) return;
+  void (async () => {
+    try {
+      await window.desktop.deletePath(selected);
+      const prefix = normalizePath(selected) + '/';
+      const candidates = [...files.values()].filter(file => file.source.path &&
+        (normalizePath(file.source.path) === normalizePath(selected) || normalizePath(file.source.path).startsWith(prefix)));
+      const wasActive = candidates.some(file => file.source.id === active);
+      const index = [...files.keys()].indexOf(active);
+      for (const file of candidates) disposeFile(file);
+      if (wasActive) {
+        const keys = [...files.keys()];
+        const next = keys[Math.min(index, keys.length - 1)];
+        if (next) switchTab(next);
+        else { active = ''; editor.setModel(null); renderTabs(); }
+      }
+      if (selectedTreePath === selected) selectedTreePath = undefined;
+      inputsChanged();
+      persistSoon();
+      renderTabs();
+      status(message('fileDeleted', { name: basename(selected) }));
+    } catch (error) { status(message('fileOperationFailed', { message: translate(errorMessage(error)) }), true); }
+  })();
+});
+
+function restoreSettings(state: unknown) {
+  if (!settings.restore(state)) return;
+  const mode = settings.options.mode;
+  if (typeof selectMode === 'function' && mode !== selectedMode) setModeTab(mode);
+}
+function restoreSimulationConfig(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return;
+  pendingSimulation = raw as Record<string, unknown>;
+  const data = raw as { stepPs?: unknown; period?: unknown; end?: unknown; view?: { start?: unknown; span?: unknown } };
+  if (Number.isSafeInteger(data.stepPs) && (data.stepPs as number) > 0) stepPs = data.stepPs as number;
+  if (Number.isSafeInteger(data.period) && (data.period as number) >= 2 && (data.period as number) % 2 === 0) period = data.period as number;
+  if (Number.isSafeInteger(data.end) && (data.end as number) >= 1 && (data.end as number) <= 100_000) end = data.end as number;
+  if (data.view && Number.isSafeInteger(data.view.start) && Number.isSafeInteger(data.view.span)) {
+    viewSpan = Math.max(1, Math.min(end, data.view.span as number));
+    viewStart = Math.max(0, Math.min(end - viewSpan, data.view.start as number));
+  } else {
+    viewStart = 0; viewSpan = end;
+  }
+  input('step-size').value = String(stepPs);
+  input('period').value = String(period * stepPs / 1000);
+  input('end').value = String(end * stepPs / 1000);
+  updateNavigation();
+}
+
+function openSources(sources: Source[], config?: ProjectConfig) {
+  if (!sources.length) return;
+  discardUnchangedDemo();
+  const ids = sources.map(addFile);
+  if (config?.disabledFiles?.length) {
+    const disabled = new Set(config.disabledFiles.map(normalizePath));
+    for (const file of files.values()) if (file.source.path) file.enabled = !disabled.has(normalizePath(file.source.path));
+  }
+  const selected = config?.activeFile ? [...files.values()].find(file => file.source.path && normalizePath(file.source.path) === normalizePath(config.activeFile!)) : undefined;
+  switchTab(selected?.source.id ?? ids[ids.length - 1]);
+  if (config?.settings) restoreSettings(config.settings);
+  if (config?.simulation) restoreSimulationConfig(config.simulation);
+  inputsChanged();
+  persistSoon();
+}
+
+async function handleOpenResult(result: OpenResult, asProject = false) {
+  if (asProject && result.root) {
+    if (projectRoot && normalizePath(projectRoot) !== normalizePath(result.root)) {
+      const dirty = [...files.values()].filter(file => file.dirty).length;
+      if (dirty && !window.confirm(t('discardProject', { count: dirty }))) return;
+      for (const file of [...files.values()]) disposeFile(file);
+      active = ''; editor.setModel(null); projectRoot = undefined; selectedTreePath = undefined;
+      collapsedTrees.clear();
+    }
+    projectRoot = result.root;
+    let config: ProjectConfig | undefined;
+    try { config = await window.desktop.loadProject(result.root); } catch { /* Optional config. */ }
+    if (!config?.settings) settings.resetProjectFields();
+    openSources(result.sources, config);
+    if (result.sources.length) {
+      setTreeVisible(true);
+      workspace.revealEditor();
+      addRecent(result.root);
+    }
+  } else {
+    openSources(result.sources);
+    if (result.sources.length) workspace.revealEditor();
+    for (const source of result.sources) if (source.path) addRecent(source.path);
+  }
+  if (result.failed.length) status(message('openFilesFailed', { paths: result.failed.join(', ') }), true);
+  else if (!result.sources.length) status(message(asProject || result.root ? 'folderEmpty' : 'openFilesFailed', { paths: '' }));
+}
+
+async function openFromPaths(paths: string[]) {
+  try {
+    const result = await window.desktop.openPaths(paths);
+    const root = result.root;
+    await handleOpenResult(result, !!root);
+    return result;
+  } catch (error) {
+    status(errorMessage(error), true);
+    return undefined;
+  }
+}
+
+function openFolderDialog() {
+  void window.desktop.openFolder().then(result => {
+    if (!result) return;
+    return handleOpenResult(result, true);
+  }).catch(error => status(errorMessage(error), true));
+}
+function openFileDialog() {
+  void window.desktop.open().then(sources => {
+    if (sources.length) {
+      openSources(sources);
+      workspace.revealEditor();
+      for (const source of sources) if (source.path) addRecent(source.path);
+    }
+  }).catch(error => status(errorMessage(error), true));
+}
+
 bindWorker();
 on('new', 'click', () => {
   discardUnchangedDemo();
@@ -1207,29 +1689,198 @@ on('new', 'click', () => {
   while ([...files.values()].some(file => file.source.name === `design${index}.sv`)) index++;
   switchTab(addFile({ id: crypto.randomUUID(), name: `design${index}.sv`, text: '' }));
   inputsChanged();
+  persistSoon();
 });
-function openSources(sources: Source[]) {
-  if (!sources.length) return;
-  discardUnchangedDemo();
-  const ids = sources.map(addFile);
-  switchTab(ids[ids.length - 1]);
-  inputsChanged();
-}
-on('open', 'click', () => {
-  void window.desktop.open().then(openSources).catch(error => status(errorMessage(error), true));
-});
-on('open-folder', 'click', () => {
-  void window.desktop.openFolder().then(result => {
-    if (!result) return;
-    openSources(result.sources);
-    if (result.sources.length) workspace.revealEditor();
-    if (result.failed.length) status(message('openFilesFailed', { paths: result.failed.join(', ') }), true);
-    else if (!result.sources.length) status(message('folderEmpty'));
-  }).catch(error => status(errorMessage(error), true));
-});
+on('open', 'click', openFileDialog);
+on('open-folder', 'click', openFolderDialog);
 on('save', 'click', () => { void save(); });
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { void save(); });
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyS, () => { void save(true); });
+
+function jumpTo(file: FileTab, line: number, column = 1) {
+  switchTab(file.source.id);
+  const position = { lineNumber: Math.max(1, Math.min(line, file.model.getLineCount())), column };
+  editor.setPosition(position);
+  editor.revealLineInCenter(position.lineNumber);
+  editor.focus();
+}
+editor.addAction({
+  id: 'workbench.gotoDefinition', label: t('goToDefinition'),
+  keybindings: [monaco.KeyCode.F12],
+  contextMenuGroupId: 'navigation', contextMenuOrder: 1,
+  run: () => {
+    const model = editor.getModel();
+    const position = editor.getPosition();
+    if (!model || !position) return;
+    const word = model.getWordAtPosition(position)?.word;
+    if (!word) return;
+    const candidates = [...files.values()].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+    for (const file of candidates) {
+      const range = moduleRanges(file.model.getValue()).find(item => item.name === word);
+      if (!range) continue;
+      jumpTo(file, file.model.getPositionAt(range.nameOffset).lineNumber);
+      return;
+    }
+    status(message('definitionNotFound', { name: word }));
+  },
+});
+
+const searchDialog = dialog('search-dialog');
+const searchInput = input('search-input');
+const searchResults = el('search-results');
+let searchMode: 'open' | 'find' = 'open';
+let searchMatches: { file: FileTab; line: number; column: number; preview: string }[] = [];
+function openSearch(mode: 'open' | 'find') {
+  searchMode = mode;
+  el('search-title').textContent = t(mode === 'open' ? 'quickOpenTitle' : 'projectSearchTitle');
+  searchInput.placeholder = t('searchPlaceholder');
+  searchInput.value = '';
+  searchResults.replaceChildren();
+  el('search-count').textContent = '';
+  searchDialog.showModal();
+  searchInput.focus();
+  updateSearch();
+}
+function updateSearch() {
+  const query = searchInput.value.trim();
+  searchResults.replaceChildren();
+  searchMatches = [];
+  if (searchMode === 'open') {
+    const items = [...files.values()].filter(file => !query || relativePath(file.source.path ?? file.source.name).toLowerCase().includes(query.toLowerCase()) || file.source.name.toLowerCase().includes(query.toLowerCase()))
+      .sort((a, b) => relativePath(a.source.path ?? a.source.name).localeCompare(relativePath(b.source.path ?? b.source.name), undefined, { numeric: true, sensitivity: 'base' }));
+    el('search-count').textContent = items.length ? String(items.length) : '';
+    for (const file of items) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.setAttribute('role', 'option');
+      const name = document.createElement('span'); name.textContent = file.source.name;
+      const path = document.createElement('span'); path.className = 'result-preview'; path.textContent = relativePath(file.source.path ?? file.source.name);
+      button.append(name, path);
+      button.onclick = () => { searchDialog.close(); jumpTo(file, 1); };
+      searchResults.append(button);
+    }
+    if (!items.length) { const empty = document.createElement('div'); empty.className = 'result-empty'; empty.textContent = t('searchNoResults'); searchResults.append(empty); }
+    return;
+  }
+  if (!query) { el('search-count').textContent = ''; return; }
+  const lower = query.toLowerCase();
+  for (const file of files.values()) {
+    const lines = file.model.getValue().split(/\r?\n/);
+    for (let index = 0; index < lines.length && searchMatches.length < 300; index++) {
+      const column = lines[index].toLowerCase().indexOf(lower);
+      if (column < 0) continue;
+      searchMatches.push({ file, line: index + 1, column: column + 1, preview: lines[index].trim() });
+    }
+  }
+  el('search-count').textContent = t('searchCount', { count: searchMatches.length });
+  for (const match of searchMatches) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.setAttribute('role', 'option');
+    const fileLabel = document.createElement('span'); fileLabel.className = 'result-file'; fileLabel.textContent = basename(match.file.source.name);
+    const lineLabel = document.createElement('span'); lineLabel.className = 'result-line'; lineLabel.textContent = String(match.line);
+    const preview = document.createElement('span'); preview.className = 'result-preview'; preview.textContent = match.preview;
+    button.append(fileLabel, lineLabel, preview);
+    button.onclick = () => { searchDialog.close(); jumpTo(match.file, match.line, match.column); };
+    searchResults.append(button);
+  }
+  if (!searchMatches.length) { const empty = document.createElement('div'); empty.className = 'result-empty'; empty.textContent = t('searchNoResults'); searchResults.append(empty); }
+}
+searchInput.oninput = updateSearch;
+el('search-form').onsubmit = event => {
+  event.preventDefault();
+  searchResults.querySelector<HTMLButtonElement>('button')?.click();
+};
+searchInput.onkeydown = event => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault();
+  const buttons = [...searchResults.querySelectorAll<HTMLButtonElement>('button')];
+  if (!buttons.length) return;
+  const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const next = event.key === 'ArrowDown' ? (index + 1) % buttons.length : (index <= 0 ? buttons.length - 1 : index - 1);
+  buttons[next].focus();
+};
+
+for (const item of document.querySelectorAll<HTMLButtonElement>('#file-menu [data-action]')) {
+  item.onclick = () => {
+    el('file-menu').hidePopover();
+    switch (item.dataset.action) {
+      case 'new': button('new').click(); break;
+      case 'open': openFileDialog(); break;
+      case 'open-folder': openFolderDialog(); break;
+      case 'save': void save(); break;
+      case 'save-as': void save(true); break;
+    }
+  };
+}
+button('toggle-theme').onclick = () => {
+  applyTheme(currentTheme === 'light' ? 'dark' : 'light');
+  el('file-menu').hidePopover();
+};
+
+document.addEventListener('keydown', event => {
+  const mod = event.ctrlKey || event.metaKey;
+  if (!mod || event.altKey) return;
+  if (document.querySelector('dialog[open]')) return;
+  const key = event.key.toLowerCase();
+  let action: (() => void) | undefined;
+  if (key === 'o') action = event.shiftKey ? openFolderDialog : openFileDialog;
+  else if (key === 's') action = () => { void save(event.shiftKey); };
+  else if (key === 'n' && !event.shiftKey) action = () => button('new').click();
+  else if (key === 'w' && !event.shiftKey) action = () => { const file = files.get(active); if (file) closeTab(file); };
+  else if (key === 'p' && !event.shiftKey) action = () => openSearch('open');
+  else if (key === 'f' && event.shiftKey) action = () => openSearch('find');
+  if (!action) return;
+  event.preventDefault();
+  event.stopPropagation();
+  action();
+}, true);
+
+document.addEventListener('dragover', event => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+});
+document.addEventListener('drop', event => {
+  const dropped = event.dataTransfer?.files;
+  if (!dropped?.length) return;
+  event.preventDefault();
+  const paths = [...dropped].map(file => window.desktop.pathForFile(file)).filter(Boolean);
+  if (!paths.length) return;
+  void openFromPaths(paths);
+});
+
+let externalCheckBusy = false;
+async function checkExternalChanges() {
+  if (externalCheckBusy || document.hidden) return;
+  const tracked = [...files.values()].filter(file => file.source.path && file.source.mtimeMs !== undefined);
+  if (!tracked.length) return;
+  externalCheckBusy = true;
+  try {
+    const stats = await window.desktop.statFiles(tracked.map(file => file.source.path!));
+    for (const file of tracked) {
+      const path = file.source.path!;
+      const info = stats[path];
+      if (!info || file.model.isDisposed()) continue;
+      if (file.source.mtimeMs === undefined) { file.source.mtimeMs = info.mtimeMs; continue; }
+      if (Math.abs(info.mtimeMs - file.source.mtimeMs) < 1) continue;
+      if (!file.dirty) {
+        const result = await window.desktop.openPaths([path]);
+        const source = result.sources[0];
+        if (!source || file.model.isDisposed()) continue;
+        file.saved = source.text;
+        file.source.mtimeMs = info.mtimeMs;
+        warnedExternal.delete(path);
+        if (file.model.getValue() !== source.text) file.model.setValue(source.text);
+        status(message('externalReloaded', { name: file.source.name }));
+      } else if (warnedExternal.get(path) !== info.mtimeMs) {
+        warnedExternal.set(path, info.mtimeMs);
+        status(message('externalChanged', { name: file.source.name }), true);
+      }
+    }
+  } catch { /* Ignore transient stat failures. */ }
+  finally { externalCheckBusy = false; }
+}
+const externalTimer = setInterval(() => { void checkExternalChanges(); }, 2500);
+window.addEventListener('beforeunload', () => { clearInterval(externalTimer); });
 const selectMode = bindTabs({ rtl: 'mode-rtl', gate: 'mode-gate' }, mode => {
   if (selectedMode === mode) return;
   setModeTab(mode);
@@ -1258,6 +1909,15 @@ function bindToggle(id: string, changed: () => void) {
   };
 }
 bindToggle('critical-path', renderCriticalPath);
+on('export-vcd', 'click', () => {
+  if (!design) { status(message('vcdFailed'), true); return; }
+  const exportVersion = ++version;
+  worker.postMessage({
+    version: exportVersion,
+    view: { cursor, start: viewStart, end: viewEnd(), watched: [] },
+    mutation: { type: 'vcd', end, stepPs },
+  } satisfies Request);
+});
 on('wave-in', 'click', () => zoomWave(.5));
 on('wave-out', 'click', () => zoomWave(2));
 on('wave-fit', 'click', () => setView(0, end));
@@ -1371,17 +2031,33 @@ for (const choice of languageChoices) {
   };
 }
 
+try {
+  const stored = JSON.parse(localStorage.getItem('verilog-ide-settings-v1') ?? 'null');
+  if (stored) restoreSettings(stored);
+} catch { /* Use defaults when stored settings are invalid. */ }
+renderRecent();
 updateNavigation();
 renderLanguage();
 async function openDesktopFiles(startup = false) {
-  const { sources, failed } = await window.desktop.takeFiles();
-  openSources(sources);
-  if (sources.length) workspace.revealEditor();
-  if (startup && !sources.length && !failed.length && !files.size) {
+  const result = await window.desktop.takeFiles();
+  if (startup && !result.sources.length && !result.failed.length) {
+    try {
+      const session = JSON.parse(localStorage.getItem('verilog-ide-session-v1') ?? 'null') as { paths?: unknown; projectRoot?: unknown } | null;
+      const paths = Array.isArray(session?.paths) ? session.paths.filter((item): item is string => typeof item === 'string') : [];
+      if (paths.length) {
+        const restored = await window.desktop.openPaths(paths);
+        if (restored.sources.length) {
+          if (typeof session?.projectRoot === 'string') restored.root = session.projectRoot;
+          await handleOpenResult(restored, !!restored.root);
+          return;
+        }
+      }
+    } catch { /* Fall back to the built-in demo. */ }
     switchTab(addFile({ id: 'demo', name: 'counter.sv', text: sample }));
     queueLint();
+    return;
   }
-  if (failed.length) status(message('openFilesFailed', { paths: failed.join(', ') }), true);
+  if (result.sources.length || result.failed.length) await handleOpenResult(result, !!result.root);
 }
 let desktopFiles = openDesktopFiles(true).catch(error => status(errorMessage(error), true));
 window.desktop.onFilesAvailable(() => {

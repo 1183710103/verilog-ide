@@ -335,7 +335,7 @@ app.whenReady().then(async () => {
   const editMenu = "(document.querySelector('.monaco-editor .shadow-root-host')?.shadowRoot ?? document).querySelector('.monaco-menu')";
   await wait(editMenu, 'editor context menu');
   const actions = await evaluate(`[...${editMenu}.querySelectorAll('.action-label')].map(el=>el.textContent.trim())`);
-  assert.deepEqual(actions.filter(Boolean), ['更改所有匹配项', '撤销', '重做', '剪切', '复制', '粘贴', '删除', '全选', '命令面板']);
+  assert.deepEqual(actions.filter(Boolean), ['跳转到定义', '更改所有匹配项', '撤销', '重做', '剪切', '复制', '粘贴', '删除', '全选', '命令面板']);
   await new Promise(resolve => setTimeout(resolve, 150));
   await evaluate(`[...${editMenu}.querySelectorAll('.action-label')].at(-1).dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))`);
   await wait("document.querySelector('.quick-input-list .monaco-list-row')", 'editor command palette');
@@ -2067,6 +2067,7 @@ app.whenReady().then(async () => {
   await click('mem-close');
   console.log('OK RAM deposits, history and ROM initialization');
   await language('en');
+  await evaluate("localStorage.removeItem('verilog-ide-session-v1'); localStorage.removeItem('verilog-ide-settings-v1')");
   await new Promise(resolve => {
     webContents.once('did-finish-load', resolve);
     webContents.reload();
@@ -2192,12 +2193,30 @@ endmodule`);
     sources: await Promise.all(folderFiles.map(async (path, index) => ({
       id: `folder-${index}`, name: basename(path), path, text: await readFile(path, 'utf8'),
     }))),
-    failed: [],
+    failed: [], root: folder,
   }));
   await click('open-folder');
   await wait("document.querySelector('#tabs').textContent.includes('project_top.sv') && document.getElementById('source-filename').textContent === 'project_unit.v'", 'open folder adds HDL files');
   assert.equal(await value('source-module'), 'project_unit');
-  console.log('OK open folder adds HDL files to the workspace');
+  assert(await evaluate("!document.getElementById('file-tree').hidden && document.querySelectorAll('#tree-list .tree-row[data-kind=file]').length === 2"), 'open folder shows project tree');
+  await evaluate("[...document.querySelectorAll('#tree-list .tree-row')].find(row => row.textContent.includes('project_unit.v')).querySelector('input').click()");
+  await wait("document.querySelector('#tree-list .tree-excluded')?.textContent === 'project_unit.v'", 'tree checkbox excludes file from build');
+  await click('settings');
+  await editField('top', 'project_top');
+  await click('settings-save');
+  await click('synthesize');
+  await wait("!document.getElementById('synthesize').disabled && document.querySelector('#schematic svg[aria-label=project_top]') && document.getElementById('status').textContent.includes('综合完成')", 'synthesize enabled project files');
+  await evaluate(`(() => {
+    window.__vcdBlob = null; window.__vcdName = '';
+    const original = URL.createObjectURL;
+    URL.createObjectURL = blob => { window.__vcdBlob = blob; return original.call(URL, blob); };
+    HTMLAnchorElement.prototype.click = function () { window.__vcdName = this.download; };
+  })()`);
+  await click('export-vcd');
+  await wait("window.__vcdBlob && window.__vcdName.endsWith('.vcd')", 'VCD download triggered');
+  const vcd = await evaluate("window.__vcdBlob.text()");
+  assert(vcd.includes('$scope module') && vcd.includes('project_top') && /\$var wire 1 \S+ a \$end/.test(vcd) && vcd.includes('$enddefinitions'), 'VCD export contains project signals');
+  console.log('OK open folder adds HDL files, project tree excludes sources and VCD export works');
   clearTimeout(timeout);
   console.log('OK Electron UI: editor, live lint, synthesis, schematic input, stepping and historical edit');
   app.exit();

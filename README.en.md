@@ -18,7 +18,22 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 6. While paused, edit an input in the waveform to cover the current cycle, a single time step, or the rest of the run. The previous stimulus resumes after a temporary override. Editing past stimulus moves the cursor back to the first affected point. Scheduling a future edit preserves the current cursor.
 7. Click the waveform ruler to set the cursor. Major ticks are divided into ten equal parts. Drag either end of the time window to resize it, or drag the highlighted window to pan. Enable **Follow cursor** to keep the cursor in view. In the schematic, scroll to zoom around the pointer, drag to pan, and use the fit button to show the whole diagram.
 
-### Synthesis templates and Yosys scripts
+### Project and file management
+
+- After **Open folder**, a project file tree appears beside the editor. Each HDL file has a checkbox that controls whether it participates in live lint and synthesis. Excluded files remain editable but are not passed to slang or Yosys.
+- The tree toolbar creates files and folders, renames and deletes entries using paths relative to the project root.
+- Each project root can store `.verilog-ide.json` with excluded files, the active file, synthesis and lint settings, simulation timing and watched signals. Reopening the folder restores this state. A folder without a configuration starts with the global template and lint preferences and an empty top module.
+- The **File** menu lists recent files and projects, and the previous session is restored on the next launch. Files changed externally reload when clean; dirty tabs show a warning instead.
+- Drag HDL files or folders into the window, or pass files and folders on the command line. Closing the window warns about unsaved files.
+- Use the title-bar **File** menu for new, open, open folder, save, save as and light / dark theme. Shortcuts: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+N`, `Ctrl+S`, `Ctrl+Shift+S` and `Ctrl+W`.
+
+## Editing and navigation
+
+- `Ctrl+P` quickly opens a file, `Ctrl+Shift+F` searches the open files, and `F12` jumps to the module definition under the cursor. Clicking a search result jumps to its line and column.
+- The editor header shows the current file and module. Definition jumps, diagnostic navigation and project search all restore editor positions.
+- The log panel supports filtering and exporting the current log. The waveform toolbar exports all design signals over the simulation duration as a VCD file.
+
+## Synthesis templates and Yosys scripts
 
 Open the arrow next to **Synthesize** and select **Synthesis & commands**. Choose a template and adjust hierarchy, internal probes and RTL optimization or ABC mapping. The editor below shows the full Yosys script.
 

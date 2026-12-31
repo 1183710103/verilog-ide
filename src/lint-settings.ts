@@ -107,6 +107,18 @@ export function bindLintSettings() {
   return {
     get config() { return saved.config; },
     get live() { return saved.live; },
+    serialize() { return structuredClone(saved); },
+    restore(value: unknown) {
+      try {
+        const stored = value as { live?: unknown; config?: unknown } | undefined;
+        if (typeof stored?.live !== 'boolean' || !validConfig(stored.config)) return false;
+        extraLintArgs((stored.config as LintConfig).extra);
+        saved = { live: stored.live, config: structuredClone(stored.config as LintConfig) };
+        live.defaultChecked = saved.live;
+        try { localStorage.setItem(storageKey, JSON.stringify(saved)); } catch { /* Session only. */ }
+        return true;
+      } catch { return false; }
+    },
     open() { reset(saved.config, saved.live); },
     save() {
       draft.mode = mode.value as LintConfig['mode'];

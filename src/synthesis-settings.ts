@@ -150,9 +150,46 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
     showProfile(profile(selected[getMode()]));
     dialog.showModal();
   };
+  type Inputs = ReturnType<typeof readInputs>;
+  const templates: Template[] = ['rtl', 'rtlFull', 'gate', 'area', 'timing', 'arithmetic'];
+  function validInputs(value: unknown): value is Inputs {
+    const item = value as Partial<Inputs> | undefined;
+    return !!item && ['1364-2005', '1800-2017', '1800-2023'].includes(item.standard ?? '') &&
+      typeof item.top === 'string' && ['includes', 'defines', 'parameters'].every(key =>
+        Array.isArray((item as Record<string, unknown>)[key]) && ((item as Record<string, unknown>)[key] as unknown[]).every(entry => typeof entry === 'string'));
+  }
+  function validProfile(value: unknown): value is Profile {
+    const item = value as Partial<Profile> | undefined;
+    return !!item && templates.includes(item.template as Template) && ['rtl', 'gate'].includes(item.mode ?? '') &&
+      ['hierarchy', 'observe', 'optimize', 'abc'].every(key => typeof (item as Record<string, unknown>)[key] === 'boolean') &&
+      typeof item.script === 'string';
+  }
   return {
     get options(): BuildOptions { return { ...saved, ...profile(selected[getMode()]) }; },
     get lint() { return lint.config; },
     get liveLint() { return lint.live; },
+    resetProjectFields() {
+      saved = { ...saved, top: '', includes: [], defines: [], parameters: [] };
+    },
+    serialize() {
+      return { inputs: saved, selected: { ...selected }, profiles: Object.fromEntries(profiles), lint: lint.serialize() };
+    },
+    restore(value: unknown) {
+      const state = value as { inputs?: unknown; selected?: Record<Mode, Template>; profiles?: Record<string, unknown>; lint?: unknown } | undefined;
+      if (!state) return false;
+      let changed = false;
+      if (validInputs(state.inputs)) { saved = structuredClone(state.inputs); changed = true; }
+      if (state.selected) for (const mode of ['rtl', 'gate'] as const) {
+        const name = state.selected[mode];
+        if (templates.includes(name)) selected[mode] = name;
+      }
+      if (state.profiles) for (const name of templates) {
+        const item = state.profiles[name];
+        if (validProfile(item)) profiles.set(name, structuredClone(item));
+      }
+      if (lint.restore(state.lint)) changed = true;
+      if (Object.keys(profiles).length) changed = true;
+      return changed;
+    },
   };
 }

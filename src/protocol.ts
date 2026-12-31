@@ -5,6 +5,29 @@ export interface Source {
   name: string;
   path?: string;
   text: string;
+  mtimeMs?: number;
+}
+
+export interface ProjectConfig {
+  version: number;
+  disabledFiles?: string[];
+  openFiles?: string[];
+  activeFile?: string;
+  settings?: unknown;
+  simulation?: unknown;
+  watched?: string[];
+  view?: { start: number; span: number };
+}
+
+export interface FileStat {
+  mtimeMs: number;
+  size: number;
+}
+
+export interface OpenResult {
+  sources: Source[];
+  failed: string[];
+  root?: string;
 }
 
 export interface BuildOptions {
@@ -79,10 +102,19 @@ export interface BuildResult {
 }
 export interface Desktop {
   open(): Promise<Source[]>;
-  openFolder(): Promise<{ sources: Source[]; failed: string[] } | undefined>;
-  takeFiles(): Promise<{ sources: Source[]; failed: string[] }>;
+  openFolder(): Promise<OpenResult | undefined>;
+  openPaths(paths: string[]): Promise<OpenResult>;
+  takeFiles(): Promise<OpenResult>;
   onFilesAvailable(listener: () => void): void;
   save(source: Source, as: boolean): Promise<string | undefined>;
   directory(): Promise<string | undefined>;
+  loadProject(root: string): Promise<ProjectConfig | undefined>;
+  saveProject(root: string, config: ProjectConfig): Promise<void>;
+  createFile(path: string, text: string): Promise<void>;
+  createDirectory(path: string): Promise<void>;
+  renamePath(from: string, to: string): Promise<void>;
+  deletePath(path: string): Promise<void>;
+  statFiles(paths: string[]): Promise<Record<string, FileStat | null>>;
+  pathForFile(file: File): string;
   hdl(sources: Source[], options: BuildOptions, lint: boolean): Promise<BuildResult>;
 }

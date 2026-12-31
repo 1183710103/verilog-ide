@@ -9,8 +9,10 @@ type View = 'diagnostics' | 'log';
 const labels = { error: 'diagError', warning: 'diagWarning', note: 'diagNote' } as const;
 
 // Keep raw output selectable, without creating a DOM node for every log line.
-function renderOutput(host: HTMLElement, output: Output) {
-  const text = output.logMessage ? [translate(output.logMessage), output.log].filter(Boolean).join('\n') : output.log;
+function renderOutput(host: HTMLElement, output: Output, filter = '') {
+  let text = output.logMessage ? [translate(output.logMessage), output.log].filter(Boolean).join('\n') : output.log;
+  const query = filter.trim().toLowerCase();
+  if (query) text = text.split(/\r?\n/).filter(line => line.toLowerCase().includes(query)).join('\n');
   const parts: (string | HTMLElement)[] = [];
   let offset = 0;
   for (const match of text.matchAll(/^.*?\b(error|warning|note):/gim)) {
@@ -31,6 +33,9 @@ export function bindDiagnostics(filename: (id: string) => string, navigate: (ite
   const toggle = document.getElementById('log-toggle')!;
   const list = document.getElementById('diagnostics')!;
   const log = document.getElementById('log')!;
+  const logView = document.getElementById('log-view')!;
+  const logFilter = document.getElementById('log-filter') as HTMLInputElement;
+  const logExport = document.getElementById('log-export') as HTMLButtonElement;
   const selectTab = bindTabs({ diagnostics: 'diagnostic-tab', log: 'log-tab' }, show);
   const icons = {
     error: document.querySelector('.summary[data-severity="error"] svg')!,
@@ -40,6 +45,18 @@ export function bindDiagnostics(filename: (id: string) => string, navigate: (ite
   let items: Diagnostic[] = [];
   let selected: Diagnostic | undefined;
   let output: Output = { log: '' };
+  let filterText = '';
+  function renderLog() { renderOutput(log, output, filterText); }
+  logFilter.oninput = () => { filterText = logFilter.value; renderLog(); };
+  logExport.onclick = () => {
+    const text = output.logMessage ? [translate(output.logMessage), output.log].filter(Boolean).join('\n') : output.log;
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'verilog-ide.log';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   function expand(open: boolean) {
     grip.hidden = pane.hidden = !open;
@@ -48,6 +65,7 @@ export function bindDiagnostics(filename: (id: string) => string, navigate: (ite
     toggle.setAttribute('aria-label', toggle.title);
   }
   function show(view: View) {
+    logView.hidden = view !== 'log';
     selectTab(view);
     expand(true);
   }
@@ -106,7 +124,7 @@ export function bindDiagnostics(filename: (id: string) => string, navigate: (ite
     },
     setOutput({ log: text, logMessage }: Output) {
       output = { log: text, logMessage };
-      renderOutput(log, output);
+      renderLog();
       log.scrollTop = 0;
     },
     show,
@@ -115,7 +133,7 @@ export function bindDiagnostics(filename: (id: string) => string, navigate: (ite
       list.dataset.empty = t('diagEmpty');
       log.dataset.empty = t('logEmpty');
       renderList();
-      renderOutput(log, output);
+      renderLog();
       return items;
     },
   };

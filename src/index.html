@@ -36,6 +36,19 @@
         </div>
       </section>
     </div>
+    <button id="file-menu-button" type="button" popovertarget="file-menu" data-i18n-title="fileMenu" data-i18n-aria-label="fileMenu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5z M14 3v6h5 M8 12h8 M8 16h8"/></svg></button>
+    <div id="file-menu" popover role="menu" data-i18n-aria-label="fileMenu">
+      <button type="button" role="menuitem" data-action="new" data-i18n="new"></button>
+      <button type="button" role="menuitem" data-action="open" data-i18n="open"></button>
+      <button type="button" role="menuitem" data-action="open-folder" data-i18n="openFolder"></button>
+      <button type="button" role="menuitem" data-action="save" data-i18n="save"></button>
+      <button type="button" role="menuitem" data-action="save-as" data-i18n="saveAs"></button>
+      <hr>
+      <div class="menu-label" data-i18n="recent"></div>
+      <div id="recent-list"></div>
+      <hr>
+      <button type="button" role="menuitem" id="toggle-theme" data-i18n="toggleTheme"></button>
+    </div>
     <button id="interface-language" type="button" popovertarget="language-options" data-i18n-aria-label="language" data-i18n-title="language" aria-describedby="editor-language-note">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h13M8 2v3m4 0c-1 5-4 9-9 12M5 9c1 2 3 4 6 6m1 7 5-12 5 12m-8.5-4h7"/></svg>
       <span id="language-name"></span>
@@ -62,7 +75,24 @@
             <button id="settings" class="primary icon-button" data-i18n-aria-label="synthAndLint" data-i18n-title="synthAndLint" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
           </div>
         </div>
-        <div id="tabs" class="tabs" role="tablist" data-i18n-aria-label="sourceFiles"></div>
+        <div class="tabs-bar">
+          <button id="toggle-tree" class="file-icon" aria-pressed="false" data-i18n-title="toggleTree" data-i18n-aria-label="toggleTree"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h6l2 2h10v12H3z M9 11h10 M9 15h7"/></svg></button>
+          <div id="tabs" class="tabs" role="tablist" data-i18n-aria-label="sourceFiles"></div>
+        </div>
+        <div class="editor-content">
+          <aside id="file-tree" hidden data-i18n-aria-label="projectFiles">
+            <div class="tree-header">
+              <strong id="tree-root-name" data-i18n="files"></strong>
+              <div class="tree-actions" role="group" data-i18n-aria-label="fileActions">
+                <button type="button" id="tree-new-file" class="file-icon" data-i18n-title="newFile" data-i18n-aria-label="newFile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5z M14 3v6h5 M12 11v6 M9 14h6"/></svg></button>
+                <button type="button" id="tree-new-folder" class="file-icon" data-i18n-title="newFolder" data-i18n-aria-label="newFolder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h6l2 2h9v3 M3 19h18V10H6l-3 9z M12 12v5 M9.5 14.5h5"/></svg></button>
+                <button type="button" id="tree-rename" class="file-icon" data-i18n-title="rename" data-i18n-aria-label="rename"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11-4-4L4 16z M13 7l4 4"/></svg></button>
+                <button type="button" id="tree-delete" class="file-icon" data-i18n-title="delete" data-i18n-aria-label="delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14 M9 7V4h6v3 M7 7l1 13h8l1-13 M10 11v6 M14 11v6"/></svg></button>
+              </div>
+            </div>
+            <div id="tree-list" role="tree"></div>
+          </aside>
+          <div class="editor-area">
         <div id="source-path" hidden>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM12 2v5h4M9 10l-2 2 2 2m2-4 2 2-2 2"/></svg>
           <span id="source-filename"></span>
@@ -96,9 +126,17 @@
           </div>
           <div id="log-pane" hidden>
             <div id="diagnostics" role="tabpanel" aria-labelledby="diagnostic-tab" tabindex="0"></div>
-            <pre id="log" role="tabpanel" aria-labelledby="log-tab" tabindex="0" hidden></pre>
+            <div id="log-view" hidden>
+              <div class="log-tools">
+                <input id="log-filter" type="search" spellcheck="false" data-i18n-placeholder="logFilter" data-i18n-aria-label="logFilter">
+                <button type="button" id="log-export" data-i18n="exportLog"></button>
+              </div>
+              <pre id="log" role="tabpanel" aria-labelledby="log-tab" tabindex="0"></pre>
+            </div>
           </div>
         </section>
+          </div>
+        </div>
       </section>
       <div class="splitter vertical" id="editor-split">
         <div class="split-actions" role="group" data-i18n-aria-label="editorLayout">
@@ -195,6 +233,7 @@
               <select id="duration" data-i18n-aria-label="defaultRange" data-i18n-title="defaultRange"><option value="step" data-i18n="timeStep"></option><option value="period" selected data-i18n="withinCycle"></option><option value="end" data-i18n="untilEnd"></option></select>
             </label>
             <div class="wave-actions">
+              <button id="export-vcd" data-i18n-title="exportVcd" data-i18n-aria-label="exportVcd"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v12m-4-4 4 4 4-4M4 18v4h16v-4"/></svg></button>
               <button id="wave-out" data-i18n-title="waveOut" data-i18n-aria-label="waveOut"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5M7.5 10.5h6"/></svg></button>
               <button id="wave-in" data-i18n-title="waveIn" data-i18n-aria-label="waveIn"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5M7.5 10.5h6m-3-3v6"/></svg></button>
               <button id="wave-fit" data-i18n-title="waveFit" data-i18n-aria-label="waveFit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5"/></svg></button>
@@ -254,6 +293,25 @@
     <span id="source-language" hidden></span>
   </footer>
   <div id="signal-menu" class="signal-menu" role="menu" hidden></div>
+  <dialog id="file-dialog" class="tool-dialog" aria-labelledby="file-dialog-title">
+    <form method="dialog" id="file-dialog-form">
+      <h2 id="file-dialog-title"></h2>
+      <p id="file-dialog-note"></p>
+      <input id="file-dialog-input" spellcheck="false" autocomplete="off" required>
+      <div class="dialog-actions">
+        <button type="button" id="file-dialog-cancel" commandfor="file-dialog" command="close" data-i18n="cancel"></button>
+        <button type="submit" id="file-dialog-confirm" class="primary" value="confirm" data-i18n="confirm"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="search-dialog" class="tool-dialog search-dialog" aria-labelledby="search-title">
+    <form method="dialog" id="search-form">
+      <h2 id="search-title"></h2>
+      <div class="search-bar"><input id="search-input" type="search" spellcheck="false" autocomplete="off"><span id="search-count"></span></div>
+      <div id="search-results" role="listbox"></div>
+      <div class="dialog-actions"><button type="button" id="search-close" commandfor="search-dialog" command="close" data-i18n="close"></button></div>
+    </form>
+  </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <form method="dialog" id="settings-form" autocomplete="off">
       <h2 id="settings-title">
