@@ -423,7 +423,6 @@ function assignLanes(spans: Span[]) {
 
 type Endpoint = RoutedEndpoint;
 export function routeChannels(boxes: Box[], groups: Endpoint[][], kinds: string[] = []) {
-  const margin = 4;
   // Recover the layered order from ELK. Overwide ranks are folded locally
   // into adjacent columns. External ports each keep their own outside column.
   const ranks: number[][] = [];
@@ -435,7 +434,52 @@ export function routeChannels(boxes: Box[], groups: Endpoint[][], kinds: string[
     ranks[ranks.length - 1].push(i);
     rankRight = Math.max(rankRight, box.x + box.width);
   }
-  const columns: number[][] = [];
+  return routeRanks(boxes, groups, kinds, ranks);
+}
+
+// ELK's network simplex layerer recursively walks connected components.
+// For large graphs compute ranks with an explicit DFS stack instead. A back
+// edge still gets routed, but imposes no rank constraint on a feedback loop.
+export function routeLargeGraph(boxes: Box[], groups: Endpoint[][], kinds: string[]) {
+  const successors = boxes.map(() => [] as number[]);
+  for (const group of groups) {
+    const source = group.find(end => end.direction === 'output') ?? group[0];
+    for (const end of group) if (end.part !== source.part) successors[source.part].push(end.part);
+  }
+  const depth = new Int32Array(boxes.length).fill(-1);
+  const stack: number[] = [];
+  const next = new Uint32Array(boxes.length);
+  let maxDepth = 0;
+  for (let start = 0; start < boxes.length; start++) {
+    if (depth[start] >= 0) continue;
+    stack.push(start);
+    while (stack.length) {
+      const part = stack[stack.length - 1];
+      const targets = successors[part];
+      if (next[part] < targets.length) {
+        const target = targets[next[part]++];
+        if (depth[target] < 0 && !next[target]) stack.push(target);
+        continue;
+      }
+      stack.pop();
+      let level = 0;
+      for (const target of targets) level = Math.max(level, depth[target] + 1);
+      depth[part] = level;
+      maxDepth = Math.max(maxDepth, level);
+    }
+  }
+  const ranks = Array.from({ length: maxDepth + 3 }, () => [] as number[]);
+  kinds.forEach((kind, i) => {
+    const rank = kind === 'output' ? ranks.length - 1
+      : ['input', 'clock', 'inout'].includes(kind) ? 0 : maxDepth + 1 - depth[i];
+    ranks[rank].push(i);
+  });
+  return routeRanks(boxes, groups, kinds, ranks.filter(rank => rank.length));
+}
+
+function routeRanks(boxes: Box[], groups: Endpoint[][], kinds: string[], ranks: number[][]) {
+  const margin = 4;
+  let columns: number[][] = [];
   const targetHeight = Math.max(10, Math.ceil(Math.sqrt(boxes.length) * 1.5));
   for (const rank of ranks) {
     rank.sort((a, b) => boxes[a].y - boxes[b].y);
@@ -490,9 +534,9 @@ export function routeChannels(boxes: Box[], groups: Endpoint[][], kinds: string[
     const length = cost();
     if (length < bestCost) { bestCost = length; best = columns.map(parts => [...parts]); }
   }
-  columns.splice(0, columns.length, ...best);
+  columns = best;
   const location: { column: number; row: number }[] = [];
-  const rows = Math.max(0, ...columns.map(parts => parts.length));
+  const rows = columns.reduce((max, parts) => Math.max(max, parts.length), 0);
   columns.forEach((parts, column) => parts.forEach((part, row) => {
     location[part] = { column, row: row + Math.floor((rows - parts.length) / 2) };
   }));
@@ -571,10 +615,13 @@ export function routeChannels(boxes: Box[], groups: Endpoint[][], kinds: string[
   }
   placed.forEach((box, i) => { box.y += rowTop[location[i].row]; });
   for (const { trunks, bridge, row } of plans) for (const trunk of trunks) {
-    const ys = trunk.ends.map(e => exitY.get(e) ?? placed[e.part].y + e.at.point.y);
-    if (bridge) ys.push(gutterY[row] + bridge.lane);
-    trunk.lo = Math.min(...ys);
-    trunk.hi = Math.max(...ys);
+    trunk.lo = bridge ? gutterY[row] + bridge.lane : Infinity;
+    trunk.hi = bridge ? trunk.lo : -Infinity;
+    for (const end of trunk.ends) {
+      const y = exitY.get(end) ?? placed[end.part].y + end.at.point.y;
+      trunk.lo = Math.min(trunk.lo, y);
+      trunk.hi = Math.max(trunk.hi, y);
+    }
     channels[trunk.gap].push(trunk);
   }
   let width = margin;
@@ -585,7 +632,7 @@ export function routeChannels(boxes: Box[], groups: Endpoint[][], kinds: string[
     const parts = columns[gap];
     if (parts) {
       for (const i of parts) placed[i].x = width;
-      width += Math.max(...parts.map(i => placed[i].width)) + 2;
+      width += parts.reduce((max, i) => Math.max(max, placed[i].width), 0) + 2;
     }
   });
   const routes = plans.map(({ trunks, bridge, row }): Route => {

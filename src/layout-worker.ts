@@ -2,7 +2,7 @@ import { errorMessage } from './i18n';
 import type { Message } from './i18n';
 import ELK from 'elkjs/lib/elk-api.js';
 import type { ElkExtendedEdge, ElkNode } from 'elkjs/lib/elk-api';
-import { routeChannels, routeNets } from './routing';
+import { routeChannels, routeLargeGraph, routeNets } from './routing';
 import { optimizeLayout, refineLayout, spaceWireLabels } from './optimize-layout';
 import type { Box, Route, RoutedEndpoint } from './routing';
 
@@ -17,11 +17,18 @@ export interface LayoutRequest {
 
 export type LayoutResult = { width: number; height: number; boxes: Box[]; routes: Route[] } | { error: Message | string };
 
-const elk = new ELK({ workerUrl: './elk-worker.js', workerFactory: url => new Worker(url!) });
 const worker = self as DedicatedWorkerGlobalScope;
 worker.onmessage = async ({ data }: MessageEvent<LayoutRequest>) => {
   const { boxes, nodes, edges, groups, kinds } = data;
   try {
+    const largeLayout = () => spaceWireLabels(routeLargeGraph(boxes, groups, kinds), data.labelLengths);
+    // Avoid sending very large graphs through ELK and building the dense
+    // obstacle index for repeated wire optimization passes.
+    if (boxes.length >= 10_000 || edges.length >= 30_000) {
+      worker.postMessage(largeLayout());
+      return;
+    }
+    const elk = new ELK({ workerUrl: './elk-worker.js', workerFactory: url => new Worker(url!) });
     const margin = 8;
     const graph = await elk.layout<ElkNode>({
       id: 'circuit', children: nodes, edges,
@@ -32,7 +39,15 @@ worker.onmessage = async ({ data }: MessageEvent<LayoutRequest>) => {
         'elk.layered.spacing.edgeNodeBetweenLayers': '2', 'elk.spacing.componentComponent': '6',
         'elk.separateConnectedComponents': 'false',
       },
+    }).catch(error => {
+      // Stack limits vary by runtime and even smaller graphs can be deep.
+      if (error instanceof RangeError && /call stack/i.test(error.message)) return undefined;
+      throw error;
     });
+    if (!graph) {
+      worker.postMessage(largeLayout());
+      return;
+    }
     let width = margin * 2;
     let height = margin * 2;
     for (const node of graph.children ?? []) {

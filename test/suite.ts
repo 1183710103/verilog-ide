@@ -17,7 +17,7 @@ import { Simulation } from '../src/simulation';
 import { makeCell } from '../src/cells';
 import type { Scope, Vector } from '../src/design';
 import { diagramConnections } from '../src/schematic-nets';
-import { routeChannels, routeNets, routePaths } from '../src/routing';
+import { routeChannels, routeLargeGraph, routeNets, routePaths } from '../src/routing';
 import { optimizeLayout, refineLayout, spaceWireLabels } from '../src/optimize-layout';
 import type { Route, Terminal } from '../src/routing';
 import { defaultDelay } from '../src/simulation';
@@ -295,6 +295,33 @@ await test('mux candidates keep complete source buses while a side branch takes 
   for (const net of nets) {
     const pins = net.endpoints.map(end => parts[end.part].pins[end.pin]);
     assert.equal(pins.filter(pin => pin.direction === 'output').length, 1);
+  }
+});
+
+await test('iterative layout routes a 20,000-stage chain, feedback and shared clock', () => {
+  const count = 20_000;
+  const kinds = ['clock', ...Array(count).fill('cell'), 'output'];
+  const boxes = kinds.map(() => ({ x: 0, y: 0, width: 8, height: 8 }));
+  const output = (part: number) => ({ part, direction: 'output' as const,
+    at: { side: 'right' as const, point: { x: 8, y: 2 } } });
+  const input = (part: number, y: number) => ({ part, direction: 'input' as const,
+    at: { side: 'left' as const, point: { x: 0, y } } });
+  const groups = Array.from({ length: count }, (_, i) => [output(i + 1), input(i + 2, 2)]);
+  groups[count - 1].push(input(1, 2));
+  groups.push([output(0), ...Array.from({ length: count }, (_, i) => input(i + 1, 6))]);
+  const layout = routeLargeGraph(boxes, groups, kinds);
+  assert.equal(layout.routes.length, groups.length);
+  for (let i = 1; i < boxes.length; i++) {
+    const prev = layout.boxes[i - 1], current = layout.boxes[i];
+    assert(current.x > prev.x + prev.width);
+  }
+  for (const i of [0, count - 1, count]) {
+    const pins = groups[i].map(({ part, at }) => ({
+      x: layout.boxes[part].x + at.point.x, y: layout.boxes[part].y + at.point.y,
+    }));
+    for (const end of [pins[1], pins.at(-1)!]) {
+      assert(routeBranch(layout.routes[i], pins[0], end).length >= 2);
+    }
   }
 });
 
