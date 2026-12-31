@@ -2240,6 +2240,13 @@ endmodule`);
   await evaluate("document.getElementById('tb-top').value='tb'; document.getElementById('tb-run').click()");
   await wait("!document.getElementById('testbench-dialog').open && document.getElementById('workspace').dataset.editor === 'split' && document.querySelector('.watch-name')?.textContent.includes('clk') && document.getElementById('status').textContent.includes('tb.vcd')", 'testbench simulation jumps to VCD waveform');
   console.log('OK testbench simulation jumps directly to built-in waveform viewer');
+  await evaluate("document.querySelector('.monaco-editor textarea').focus()");
+  await key('F9');
+  await wait("!!document.querySelector('.breakpoint-glyph')", 'F9 adds editor breakpoint glyph');
+  await key('F9');
+  await wait("!document.querySelector('.breakpoint-glyph')", 'F9 removes editor breakpoint glyph');
+  await key('F9');
+  await wait("!!document.querySelector('.breakpoint-glyph')", 'editor breakpoint can be added again');
   ipcMain.removeHandler('vivado');
   ipcMain.handle('vivado', async () => ({
     ok: true, log: 'vivado ok', utilization: '| Slice LUTs | 12 |', timing: '| WNS(ns) |',
@@ -2271,6 +2278,7 @@ endmodule`);
   ipcMain.removeHandler('vivadoDebugStop');
   ipcMain.handle('vivadoDebugStop', async () => undefined);
   await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=debug]').click()");
+  await wait("document.querySelectorAll('#debug-bps li').length >= 1", 'editor breakpoint appears in debug dialog');
   await evaluate("document.getElementById('debug-top').value='project_top'; document.getElementById('debug-bp-file').value='C:/tmp/tb.sv'; document.getElementById('debug-bp-line').value='12'; document.getElementById('debug-bp-add').click(); document.getElementById('debug-start').click()");
   await wait("document.getElementById('debug-output').textContent.includes('debug started') && !document.getElementById('debug-run').disabled", 'Vivado debug session starts');
   await evaluate("document.getElementById('debug-run').click()");

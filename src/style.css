@@ -1158,3 +1158,14 @@ dialog input[role="switch"]:checked::before { margin-left: auto; background: #11
 .tool-check-results li.ok .tool-state { color: var(--accent); }
 .tool-check-results li.fail .tool-state { color: var(--error); }
 .tool-check-results li small { grid-column: 1 / -1; color: var(--muted); font: 11px/1.4 var(--mono); overflow-wrap: anywhere; }
+
+.monaco-editor .margin-view-overlays .cgmr.breakpoint-glyph,
+.monaco-editor .glyph-margin .breakpoint-glyph {
+  position: relative;
+}
+.monaco-editor .breakpoint-glyph::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 10px; height: 10px;
+  transform: translate(-50%, -50%); border-radius: 50%; background: #e5484d;
+  box-shadow: 0 0 0 1px #7a1218;
+}
+:root[data-theme="light"] .monaco-editor .breakpoint-glyph::after { box-shadow: 0 0 0 1px #9b1c24; }

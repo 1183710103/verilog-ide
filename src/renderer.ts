@@ -119,11 +119,28 @@ function applyTheme(theme: 'dark' | 'light') {
 applyTheme(currentTheme);
 const editor = monaco.editor.create(el('editor'), {
   model: null, theme: currentTheme === 'light' ? 'workbench-light' : 'workbench', automaticLayout: true, fontSize: 13, lineHeight: 22,
-  minimap: { enabled: false }, lineNumbersMinChars: 3, renderLineHighlight: 'all',
+  minimap: { enabled: false }, lineNumbersMinChars: 3, renderLineHighlight: 'all', glyphMargin: true,
   matchBrackets: 'near', guides: { indentation: false },
   fontFamily: 'Consolas, Liberation Mono, monospace', padding: { top: 9 }, scrollBeyondLastLine: false,
 });
 bindModulePath(editor, el('source-module'));
+editor.onMouseDown(event => {
+  if (event.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
+  const line = event.target.position?.lineNumber;
+  const model = editor.getModel();
+  const file = model ? [...files.values()].find(item => item.model === model) : undefined;
+  if (file && line) toggleBreakpoint(file.source.id, line);
+});
+editor.addAction({
+  id: 'workbench.toggleBreakpoint', label: t('toggleBreakpoint'),
+  keybindings: [monaco.KeyCode.F9],
+  run: target => {
+    const position = target.getPosition();
+    const model = target.getModel();
+    const file = model ? [...files.values()].find(item => item.model === model) : undefined;
+    if (file && position) toggleBreakpoint(file.source.id, position.lineNumber);
+  },
+});
 
 const completionKinds: Record<string, monaco.languages.CompletionItemKind> = {
   module: monaco.languages.CompletionItemKind.Module,
@@ -355,8 +372,68 @@ interface FileTab {
   saved: string;
   dirty: boolean;
   enabled: boolean;
+  breakpointDecorations: string[];
   tab: ReturnType<typeof createTab>;
   view?: monaco.editor.ICodeEditorViewState | null;
+}
+
+interface SourceBreakpoint {
+  id: number;
+  fileId?: string;
+  file: string;
+  line: number;
+  condition?: string;
+}
+let breakpoints: SourceBreakpoint[] = [];
+let nextBreakpointId = 0;
+function breakpointFile(bp: SourceBreakpoint) {
+  if (bp.fileId) {
+    const file = files.get(bp.fileId);
+    if (file) return file.source.path ?? file.source.name;
+  }
+  return bp.file;
+}
+function refreshBreakpointDecorations(file: FileTab) {
+  const lines = [...new Set(breakpoints.filter(bp => bp.fileId === file.source.id).map(bp => bp.line))].sort((a, b) => a - b);
+  const decorations = lines.map(line => ({
+    range: new monaco.Range(line, 1, line, 1),
+    options: {
+      glyphMarginClassName: 'breakpoint-glyph',
+      glyphMarginHoverMessage: { value: t('breakpointAtLine', { line }) },
+      stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+    },
+  }));
+  file.breakpointDecorations = file.model.deltaDecorations(file.breakpointDecorations ?? [], decorations);
+}
+function refreshAllBreakpointDecorations() {
+  for (const file of files.values()) {
+    if (file.breakpointDecorations.length || breakpoints.some(bp => bp.fileId === file.source.id)) {
+      refreshBreakpointDecorations(file);
+    }
+  }
+}
+function toggleBreakpoint(fileId: string, line: number) {
+  const file = files.get(fileId);
+  if (!file || line < 1) return;
+  const index = breakpoints.findIndex(bp => bp.fileId === fileId && bp.line === line);
+  if (index >= 0) {
+    breakpoints.splice(index, 1);
+    status(message('breakpointRemovedLine', { line }));
+  } else {
+    breakpoints.push({ id: ++nextBreakpointId, fileId, file: file.source.path ?? file.source.name, line });
+    status(message('breakpointAddedLine', { line }));
+  }
+  refreshBreakpointDecorations(file);
+  if (dialog('debug-dialog').open) renderDebugBreakpoints();
+  if (debugSession) void syncDebugBreakpoints();
+}
+function findOpenFileForBreakpoint(path: string) {
+  const normalized = normalizePath(path);
+  const base = basename(path).toLowerCase();
+  return [...files.values()].find(file => {
+    const candidate = file.source.path ?? file.source.name;
+    return normalizePath(candidate) === normalized || basename(candidate).toLowerCase() === base;
+  });
 }
 const files = new Map<string, FileTab>();
 let active: string;
@@ -532,7 +609,7 @@ function addFile(source: Source) {
   // Monaco treats module/endmodule as brackets. Keep their keyword colors in each file.
   model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } });
   const file: FileTab = {
-    source, model, saved: model.getValue(), dirty: false, enabled: true,
+    source, model, saved: model.getValue(), dirty: false, enabled: true, breakpointDecorations: [],
     tab: createTab(source, () => switchTab(source.id), () => closeTab(file)),
   };
   files.set(source.id, file);
@@ -600,6 +677,10 @@ function persistAll() {
   void window.desktop.saveProject(root, config).catch(() => { /* Project folder may be read-only. */ });
 }
 function disposeFile(file: FileTab) {
+  if (breakpoints.some(bp => bp.fileId === file.source.id)) {
+    breakpoints = breakpoints.filter(bp => bp.fileId !== file.source.id);
+    if (debugSession) void syncDebugBreakpoints();
+  }
   files.delete(file.source.id);
   file.tab.group.remove();
   file.model.dispose();
@@ -2346,7 +2427,6 @@ async function openNetlistFile() {
 }
 const debugDialog = dialog('debug-dialog');
 let debugSession: string | undefined;
-let debugBreakpoints: { file: string; line: number; condition?: string }[] = [];
 let debugWatch: string[] = [];
 let debugBusy = false;
 let debugRunning = false;
@@ -2355,16 +2435,21 @@ let debugLoopActive = false;
 function renderDebugBreakpoints() {
   const host = el('debug-bps');
   host.dataset.empty = t('debugNoBreakpoints');
-  host.replaceChildren(...debugBreakpoints.map((bp, index) => {
+  host.replaceChildren(...breakpoints.map((bp, index) => {
     const item = document.createElement('li');
     const label = document.createElement('span');
-    label.textContent = `${bp.file}:${bp.line}` + (bp.condition ? `  [${bp.condition}]` : '');
+    label.textContent = `${breakpointFile(bp)}:${bp.line}` + (bp.condition ? `  [${bp.condition}]` : '');
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '×';
     remove.title = t('close');
     remove.setAttribute('aria-label', t('close'));
-    remove.onclick = () => { debugBreakpoints.splice(index, 1); renderDebugBreakpoints(); void syncDebugBreakpoints(); };
+    remove.onclick = () => {
+      breakpoints.splice(index, 1);
+      refreshAllBreakpointDecorations();
+      renderDebugBreakpoints();
+      void syncDebugBreakpoints();
+    };
     item.append(label, remove);
     return item;
   }));
@@ -2443,8 +2528,8 @@ async function loadDebugSignalList() {
 async function syncDebugBreakpoints() {
   if (!debugSession) return;
   await runDebugCommand({ type: 'clearBreakpoints' });
-  for (const bp of debugBreakpoints) {
-    await runDebugCommand({ type: 'addBreakpoint', file: bp.file, line: bp.line, condition: bp.condition });
+  for (const bp of breakpoints) {
+    await runDebugCommand({ type: 'addBreakpoint', file: breakpointFile(bp), line: bp.line, condition: bp.condition });
   }
 }
 function openDebugDialog() {
@@ -2456,7 +2541,6 @@ function openDebugDialog() {
   input('debug-run-time').value = input('debug-run-time').value || '10ns';
   el('debug-time').textContent = '—';
   el('debug-output').textContent = '';
-  debugBreakpoints = [];
   debugWatch = [];
   debugRunning = false;
   renderDebugBreakpoints();
@@ -2471,15 +2555,19 @@ button('debug-bp-add').onclick = async () => {
   const line = Math.floor(input('debug-bp-line').valueAsNumber);
   const condition = input('debug-bp-condition').value.trim() || undefined;
   if (!file || !Number.isFinite(line) || line < 1) { input('debug-bp-file').focus(); return; }
-  debugBreakpoints.push({ file, line, condition });
+  const openFile = findOpenFileForBreakpoint(file);
+  if (breakpoints.some(bp => bp.line === line && (openFile ? bp.fileId === openFile.source.id : normalizePath(breakpointFile(bp)) === normalizePath(file)))) return;
+  breakpoints.push({ id: ++nextBreakpointId, fileId: openFile?.source.id, file: openFile ? (openFile.source.path ?? openFile.source.name) : file, line, condition });
+  refreshAllBreakpointDecorations();
   renderDebugBreakpoints();
-  if (debugSession) {
-    const response = await runDebugCommand({ type: 'addBreakpoint', file, line, condition });
+  if (debugSession && openFile) {
+    const response = await runDebugCommand({ type: 'addBreakpoint', file: breakpointFile(breakpoints[breakpoints.length - 1]), line, condition });
     if (response?.ok) status(message('debugBreakpointAdded', { file: file.split(/[\\/]/).at(-1) ?? file, line }));
   }
 };
 button('debug-bp-clear').onclick = () => {
-  debugBreakpoints = [];
+  breakpoints = [];
+  refreshAllBreakpointDecorations();
   renderDebugBreakpoints();
   void syncDebugBreakpoints();
 };
@@ -2515,8 +2603,8 @@ button('debug-start').onclick = async () => {
       return;
     }
     debugSession = result.sessionId;
-    for (const bp of debugBreakpoints) {
-      await runDebugCommand({ type: 'addBreakpoint', file: bp.file, line: bp.line, condition: bp.condition });
+    for (const bp of breakpoints) {
+      await runDebugCommand({ type: 'addBreakpoint', file: breakpointFile(bp), line: bp.line, condition: bp.condition });
     }
     await loadDebugSignalList();
     await refreshDebugTime();
@@ -2824,6 +2912,7 @@ function renderLanguage() {
   renderSynthesisStatus();
   el('signal-menu').hidden = true;
   renderTabs();
+  refreshAllBreakpointDecorations();
   renderInspector();
   renderCriticalPath();
   schematic.refreshLanguage();
