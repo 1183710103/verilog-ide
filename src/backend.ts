@@ -439,8 +439,16 @@ export async function vivadoJob(sources: Source[], options: VivadoOptions, signa
     if (!inputs.length) return { ok: false, log: '', logMessage: message('noInputs') };
     const includes = [...new Set([...options.includes, ...sourceDirs])];
     const files = '[list ' + inputs.map(tclWord).join(' ') + ']';
+    const needsFileset = includes.length > 0 || options.defines.length > 0;
     const script = [
       'set_param general.maxThreads 4',
+      // Vivado 2018 non-project mode may not create an in-memory fileset by
+      // default, while newer versions do. Create one only when required.
+      ...(needsFileset ? [
+        'if {[catch {set __filesets [get_filesets -quiet]}] || [llength $__filesets] == 0} {',
+        `  create_project -in_memory -part ${tclWord(part)}`,
+        '}',
+      ] : []),
       ...(includes.length ? [`set_property include_dirs [list ${includes.map(tclWord).join(' ')}] [current_fileset]`] : []),
       ...(options.defines.length ? [`set_property verilog_define [list ${options.defines.map(tclWord).join(' ')}] [current_fileset]`] : []),
       `read_verilog ${options.standard === '1364-2005' ? '' : '-sv '}${files}`,
