@@ -44,6 +44,7 @@ Configure local tool directories under **Synthesis & lint settings** → **Paths
 - **Vivado bin directory**: contains `vivado`, `xvlog`, `xelab` and `xsim` (`.bat` files on Windows). Used for behavioral xsim simulation and for Vivado synthesis, implementation, utilization and timing reports. Leave empty to search `PATH`.
 - **Vivado part**: for example `xc7a35tcpg236-1`.
 - **SDC constraint file**: used by Vivado synthesis and implementation. The flow still runs when empty, but timing is reported as unconstrained.
+- Click **Validate tools** to run each tool's version command and show its resolved path, version or failure reason: bundled Yosys and Slang, Icarus `iverilog`/`vvp`, and Vivado `vivado`/`xvlog`/`xelab`/`xsim`. Validation uses the directories currently typed in the dialog without requiring a save first; Windows automatically checks for `.exe` / `.bat` files.
 
 From the **File** menu:
 

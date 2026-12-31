@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hdlJob, importNetlistJob, testbenchJob, vivadoJob } from '../src/backend';
+import { hdlJob, importNetlistJob, testbenchJob, validateToolsJob, vivadoJob } from '../src/backend';
 import { scriptProblem, synthesisScript } from '../src/synthesis-script';
 import { compile, formatValue, parseValue } from '../src/design';
 import { Simulation } from '../src/simulation';
@@ -172,6 +172,40 @@ await test('Vivado reports summarize utilization, timing and SDC clock period', 
   assert.equal(parseSdcClockPeriod('create_clock -name clk -period 8 [get_ports clk]'), 8);
   assert.equal(parseUtilization(utilization).rows.length, 5);
   assert.equal(parseTiming(timing).whs, 0.12);
+});
+
+if (process.platform !== 'win32') await test('tool validation checks built-in, Icarus and Vivado executables', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'validate tools '));
+  try {
+    const oss = join(root, 'oss');
+    const iverilogBin = join(root, 'iverilog');
+    const vivadoBin = join(root, 'vivado');
+    for (const directory of [join(oss, 'bin'), iverilogBin, vivadoBin]) await mkdir(directory, { recursive: true });
+    const script = (name: string) => `#!/bin/sh\necho "${name} version 1.0"\nexit 0\n`;
+    for (const name of ['yosys', 'slang']) {
+      await writeFile(join(oss, 'bin', name), script(name));
+      await chmod(join(oss, 'bin', name), 0o755);
+    }
+    for (const name of ['iverilog', 'vvp']) {
+      await writeFile(join(iverilogBin, name), script(name));
+      await chmod(join(iverilogBin, name), 0o755);
+    }
+    for (const name of ['vivado', 'xvlog', 'xelab', 'xsim']) {
+      await writeFile(join(vivadoBin, name), script(name));
+      await chmod(join(vivadoBin, name), 0o755);
+    }
+    const result = await validateToolsJob({ iverilogBin, vivadoBin }, oss);
+    assert.equal(result.items.length, 8);
+    assert(result.ok, JSON.stringify(result.items));
+    assert.equal(result.items.find(item => item.id === 'yosys')?.version, 'yosys version 1.0');
+    assert.equal(result.items.find(item => item.id === 'xsim')?.ok, true);
+    const missing = await validateToolsJob({ iverilogBin: join(root, 'nope'), vivadoBin: join(root, 'nope2') }, oss);
+    assert.equal(missing.ok, false);
+    assert.equal(missing.items.find(item => item.id === 'iverilog')?.error, 'missing');
+    assert.equal(missing.items.find(item => item.id === 'vivado')?.error, 'missing');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 if (process.platform !== 'win32') await test('Vivado interactive debug session sends Tcl commands and reads responses', async () => {

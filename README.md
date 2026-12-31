@@ -56,6 +56,7 @@
 - **Vivado bin 目录**：包含 `vivado`、`xvlog`、`xelab`、`xsim`（Windows 为 `.bat`）。用于行为级 xsim 仿真以及 Vivado 综合、实现、资源利用率和时序报告。留空时从系统 `PATH` 查找。
 - **Vivado 器件型号**：例如 `xc7a35tcpg236-1`。
 - **SDC 约束文件**：供 Vivado 综合与实现使用；留空时流程仍可运行，但时序报告为无约束结果。
+- 点击 **检测工具配置** 会逐项运行版本命令并显示每个工具的路径、版本或失败原因：内置 Yosys、Slang，Icarus 的 `iverilog`、`vvp`，Vivado 的 `vivado`、`xvlog`、`xelab`、`xsim`。检测使用当前对话框中填写的目录，未保存也可以先检测；Windows 会自动检查 `.exe` / `.bat` 文件是否存在。
 
 在「文件」菜单中：
 

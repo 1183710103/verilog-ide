@@ -1,6 +1,6 @@
 import { bindLintSettings } from './lint-settings';
 import { bindTabs } from './tabs';
-import { t } from './i18n';
+import { t, translate, type MessageKey } from './i18n';
 import { scriptProblem, synthesisScript } from './synthesis-script';
 import type { BuildOptions, ExternalTools } from './protocol';
 
@@ -159,6 +159,43 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
   document.getElementById('pick-sdc')!.onclick = async () => {
     const path = await window.desktop.pickFile(['sdc', 'xdc', 'tcl']);
     if (path && dialog.open) input('sdc-file').value = path;
+  };
+  const toolNames: Record<string, MessageKey> = {
+    yosys: 'toolYosys', slang: 'toolSlang', iverilog: 'toolIverilog', vvp: 'toolVvp',
+    vivado: 'toolVivado', xvlog: 'toolXvlog', xelab: 'toolXelab', xsim: 'toolXsim',
+  };
+  const validateButton = document.getElementById('validate-tools') as HTMLButtonElement;
+  const checkStatus = document.getElementById('tool-check-status')!;
+  const checkResults = document.getElementById('tool-check-results')!;
+  validateButton.onclick = async () => {
+    validateButton.disabled = true;
+    checkStatus.className = '';
+    checkStatus.textContent = t('validatingTools');
+    checkResults.replaceChildren();
+    try {
+      const result = await window.desktop.validateTools({ iverilogBin: input('iverilog-bin').value.trim(), vivadoBin: input('vivado-bin').value.trim() });
+      checkStatus.className = result.ok ? 'ok' : 'error';
+      checkStatus.textContent = t(result.ok ? 'toolCheckAllOk' : 'toolCheckSomeFailed');
+      checkResults.replaceChildren(...result.items.map(item => {
+        const row = document.createElement('li');
+        row.className = item.ok ? 'ok' : 'fail';
+        const name = document.createElement('strong');
+        name.textContent = t(toolNames[item.id] ?? 'toolYosys');
+        const state = document.createElement('span');
+        state.className = 'tool-state';
+        state.textContent = t(item.ok ? 'toolStatusOk' : 'toolStatusFailed');
+        const detail = document.createElement('small');
+        const reason = item.ok ? item.version : (item.error === 'missing' ? t('toolMissing') : item.error === 'notFound' ? t('toolNotFound') : t('toolFailed')) + (item.detail ? ' · ' + item.detail : '');
+        detail.textContent = [item.path, reason].filter(Boolean).join('  ·  ');
+        row.append(name, state, detail);
+        return row;
+      }));
+    } catch (error) {
+      checkStatus.className = 'error';
+      checkStatus.textContent = translate(error instanceof Error ? error.message : String(error));
+    } finally {
+      validateButton.disabled = false;
+    }
   };
 
   document.getElementById('settings')!.onclick = () => {

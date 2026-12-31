@@ -1142,3 +1142,19 @@ dialog input[role="switch"]:checked::before { margin-left: auto; background: #11
 .debug-watch-table td button { min-height: 20px; padding: 0 5px; font-size: 11px; }
 .debug-watch-table-wrap:has(tbody tr) #debug-no-watched { display: none; }
 #debug-no-watched { margin: 0; padding: 9px 10px; color: var(--dim); font-size: 12px; }
+
+.tool-check-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.tool-check-row button { min-height: 30px; }
+#tool-check-status { color: var(--muted); font-size: 12px; }
+#tool-check-status.ok { color: var(--accent); }
+#tool-check-status.error { color: var(--error); }
+.tool-check-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.tool-check-results:empty { display: none; }
+.tool-check-results li { display: grid; grid-template-columns: minmax(120px, 1fr) auto; gap: 2px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--input); font-size: 12px; }
+.tool-check-results li.ok { border-left: 3px solid var(--accent); }
+.tool-check-results li.fail { border-left: 3px solid var(--error); }
+.tool-check-results li strong { color: var(--text); font-weight: 600; }
+.tool-check-results li .tool-state { font-size: 11px; }
+.tool-check-results li.ok .tool-state { color: var(--accent); }
+.tool-check-results li.fail .tool-state { color: var(--error); }
+.tool-check-results li small { grid-column: 1 / -1; color: var(--muted); font: 11px/1.4 var(--mono); overflow-wrap: anywhere; }

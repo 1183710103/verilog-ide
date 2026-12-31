@@ -27,5 +27,6 @@ const desktop: Desktop = {
   vivadoDebugStart: (sources, options) => ipcRenderer.invoke('vivadoDebugStart', sources, options),
   vivadoDebugCommand: (sessionId, command) => ipcRenderer.invoke('vivadoDebugCommand', sessionId, command),
   vivadoDebugStop: sessionId => ipcRenderer.invoke('vivadoDebugStop', sessionId),
+  validateTools: (options, jobId) => ipcRenderer.invoke('validateTools', options, jobId),
 };
 contextBridge.exposeInMainWorld('desktop', desktop);

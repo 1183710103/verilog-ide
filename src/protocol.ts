@@ -111,6 +111,21 @@ export interface VivadoDebugResponse {
   error?: string;
 }
 
+export interface ToolCheckItem {
+  id: string;
+  group: 'builtin' | 'iverilog' | 'vivado';
+  ok: boolean;
+  path: string;
+  version?: string;
+  error?: 'missing' | 'failed' | 'notFound';
+  detail?: string;
+}
+
+export interface ToolCheckResult {
+  ok: boolean;
+  items: ToolCheckItem[];
+}
+
 export interface BuildOptions {
   standard: '1364-2005' | '1800-2017' | '1800-2023';
   top: string;
@@ -209,4 +224,5 @@ export interface Desktop {
   vivadoDebugStart(sources: Source[], options: VivadoDebugStartOptions): Promise<VivadoDebugStartResult>;
   vivadoDebugCommand(sessionId: string, command: VivadoDebugCommand): Promise<VivadoDebugResponse>;
   vivadoDebugStop(sessionId: string): Promise<void>;
+  validateTools(options: ExternalTools, jobId?: string): Promise<ToolCheckResult>;
 }

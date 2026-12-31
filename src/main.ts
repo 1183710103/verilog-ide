@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hdlJob, importNetlistJob, testbenchJob, vivadoJob } from './backend';
+import { hdlJob, importNetlistJob, testbenchJob, validateToolsJob, vivadoJob } from './backend';
 import { startVivadoDebug, stopVivadoDebug, vivadoDebugCommand } from './vivado-debug';
 import { hdlExtensions, isHdlFile, readFolder, readSource } from './folder';
 import type { Desktop, FileStat, OpenResult, ProjectConfig, Source } from './protocol';
@@ -212,6 +212,7 @@ function openWorkbench() {
   message('vivadoDebugStart', (sources, options) => startVivadoDebug(sources, options));
   message('vivadoDebugCommand', (sessionId, command) => vivadoDebugCommand(sessionId, command));
   message('vivadoDebugStop', sessionId => stopVivadoDebug(sessionId));
+  message('validateTools', (options, jobId) => runCancellable(jobId, signal => validateToolsJob(options, join(process.resourcesPath, 'toolchain'), signal)));
   message('pickFile', async extensions => {
     const chosen = await dialog.showOpenDialog(window, {
       properties: ['openFile'],

@@ -500,3 +500,57 @@ export async function importNetlistJob(netlistText: string, preferredTop: string
     if (workspace) await rm(workspace, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+export async function validateToolsJob(options: { iverilogBin?: string; vivadoBin?: string }, packagedRoot?: string, signal?: AbortSignal) {
+  const items: import('./protocol').ToolCheckItem[] = [];
+  const check = async (id: string, group: import('./protocol').ToolCheckItem['group'], executable: string, versionArgs: string[], binDir?: string) => {
+    const path = executable;
+    try {
+      if (signal?.aborted) { items.push({ id, group, ok: false, path, error: 'failed', detail: 'cancelled' }); return; }
+      const execution = await run(executable, versionArgs, process.cwd(), environmentFor(binDir), { signal, timeout: 30_000 });
+      const output = (execution.log || '').trim();
+      const firstLine = output.split(/\r?\n/).map(line => line.trim()).find(line => line.length > 0) ?? '';
+      if (execution.code === 0) {
+        items.push({ id, group, ok: true, path, version: firstLine.slice(0, 180) });
+      } else {
+        items.push({ id, group, ok: false, path, error: 'failed', detail: firstLine || `exit ${execution.code}` });
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const detail = errorMessage(error);
+      items.push({
+        id, group, ok: false, path,
+        error: code === 'ENOENT' ? 'notFound' : 'failed',
+        detail: typeof detail === 'string' ? detail : 'failed',
+      });
+    }
+  };
+  const toolchainName = process.platform === 'win32' ? 'yosys.exe' : 'yosys';
+  const root = packagedRoot && existsSync(join(packagedRoot, 'bin', toolchainName))
+    ? packagedRoot : process.env.VERILOG_IDE_TOOLCHAIN;
+  const builtinDir = root ? join(resolve(root), 'bin') : undefined;
+  const builtin = (name: string) => builtinDir ? join(builtinDir, process.platform === 'win32' ? name + '.exe' : name) : process.platform === 'win32' ? name + '.exe' : name;
+  await check('yosys', 'builtin', builtin('yosys'), ['-V']);
+  await check('slang', 'builtin', builtin('slang'), ['--version']);
+  const iverilogDir = options.iverilogBin?.trim();
+  const vivadoDir = options.vivadoBin?.trim();
+  for (const [id, name, args] of [
+    ['iverilog', 'iverilog', ['-V']],
+    ['vvp', 'vvp', ['-V']],
+  ] as const) {
+    const path = configuredTool(iverilogDir, name);
+    if (iverilogDir && !existsSync(path)) items.push({ id, group: 'iverilog', ok: false, path, error: 'missing' });
+    else await check(id, 'iverilog', path, [...args], iverilogDir);
+  }
+  for (const [id, name, args] of [
+    ['vivado', 'vivado', ['-version']],
+    ['xvlog', 'xvlog', ['-version']],
+    ['xelab', 'xelab', ['-version']],
+    ['xsim', 'xsim', ['-version']],
+  ] as const) {
+    const path = configuredTool(vivadoDir, name, true);
+    if (vivadoDir && !existsSync(path)) items.push({ id, group: 'vivado', ok: false, path, error: 'missing' });
+    else await check(id, 'vivado', path, [...args], vivadoDir);
+  }
+  return { ok: items.every(item => item.ok), items };
+}

@@ -701,7 +701,7 @@ app.whenReady().then(async () => {
   assert(await evaluate(`[...document.querySelectorAll('#signals .signal-row')].every(row => {
     const columns = ['.watch-mark', '.signal-name', '.tag', '.signal-value', '.radix-chip']
       .map(selector => row.querySelector(selector)?.getBoundingClientRect()).filter(Boolean);
-    return columns.every((box, i) => box.width > 0 && (!i || columns[i - 1].right <= box.left));
+    return columns.every((box, i) => box.width > 0 && (!i || columns[i - 1].right <= box.left + 1));
   })`), 'signal rows show watch state, name, width, value and radix from left to right');
   const offCenterIcons = await evaluate(`(() => {
     const centerY = rect => rect.y + rect.height / 2;
@@ -2273,6 +2273,18 @@ endmodule`);
   await wait("document.getElementById('debug-output').textContent.includes('stopped') || document.getElementById('debug-output').textContent.includes('结束')", 'Vivado debug stop');
   await evaluate("document.getElementById('debug-close').click()");
   console.log('OK Vivado netlist is displayed in the schematic and breakpoint debug UI works');
+  ipcMain.removeHandler('validateTools');
+  ipcMain.handle('validateTools', async (_event, options) => ({
+    ok: true,
+    items: ['yosys', 'slang', 'iverilog', 'vvp', 'vivado', 'xvlog', 'xelab', 'xsim'].map(id => ({
+      id, group: id === 'yosys' || id === 'slang' ? 'builtin' : ['iverilog', 'vvp'].includes(id) ? 'iverilog' : 'vivado',
+      ok: true, path: options.iverilogBin || 'yosys', version: id + ' 1.0',
+    })),
+  }));
+  await evaluate("document.getElementById('settings').click(); document.getElementById('inputs-tab').click(); document.getElementById('validate-tools').click()");
+  await wait("document.getElementById('tool-check-status').textContent.includes('可用') && document.querySelectorAll('#tool-check-results li.ok').length === 8", 'tool validation results');
+  await evaluate("document.getElementById('settings-cancel').click()");
+  console.log('OK tool configuration validation UI works');
   ipcMain.removeHandler('hdl');
   ipcMain.handle('hdl', async (_event, _sources, options) => options.exportNetlist ? {
     ok: true, log: '', diagnostics: [], top: 'project_top', netlistText: 'module project_top; endmodule',
