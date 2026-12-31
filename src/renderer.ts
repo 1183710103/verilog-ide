@@ -2605,6 +2605,14 @@ let debugWatch: string[] = [];
 let debugBusy = false;
 let debugRunning = false;
 let debugLoopActive = false;
+let debugBaseDesign: Design | undefined;
+let debugSamples: { timePs: number; values: string[] }[] = [];
+let debugTimePs = 0;
+let debugLastValues: string[] = [];
+let debugWaveSignature = '';
+let debugWaveDesign: Design | undefined;
+let debugWaveFrame: Frame | undefined;
+let debugWaveTimeEnd = 0;
 
 function renderDebugBreakpoints() {
   const host = el('debug-bps');
@@ -2643,7 +2651,12 @@ function renderDebugWatch() {
     button.textContent = '×';
     button.title = t('close');
     button.setAttribute('aria-label', t('close'));
-    button.onclick = () => { debugWatch.splice(index, 1); renderDebugWatch(); };
+    button.onclick = () => {
+      debugWatch.splice(index, 1);
+      renderDebugWatch();
+      if (debugSession) void refreshDebugValues();
+      else if (debugBaseDesign) { debugWaveSignature = ''; updateDebugWaveform(true); }
+    };
     remove.append(button);
     row.append(name, value, remove);
     return row;
@@ -2655,6 +2668,231 @@ function updateDebugWatchValues(values?: string[]) {
     const index = debugWatch.indexOf(cell.dataset.path!);
     if (index >= 0 && values[index] !== undefined) cell.textContent = values[index] || '—';
   }
+}
+function parseXsimTimePs(value: string | undefined) {
+  const match = /^(-?\d+(?:\.\d+)?)\s*(fs|ps|ns|us|ms|s)?$/i.exec((value ?? '').trim());
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount)) return undefined;
+  const unit = (match[2] ?? 'ns').toLowerCase();
+  const factors: Record<string, number> = { fs: 1e-3, ps: 1, ns: 1e3, us: 1e6, ms: 1e9, s: 1e12 };
+  return Math.max(0, Math.round(amount * (factors[unit] ?? 1e3)));
+}
+function parseXsimBits(raw: string) {
+  let text = raw.trim().toLowerCase().replaceAll('_', '');
+  if (!text) return undefined;
+  const sized = /^(?:\d+)?'([hbod])(.+)$/.exec(text);
+  if (sized) {
+    const [, base, digits] = sized;
+    if (base === 'b') text = digits;
+    else if (base === 'h') text = [...digits].map(char => char === 'x' || char === 'z' ? char.repeat(4) : parseInt(char, 16).toString(2).padStart(4, '0')).join('');
+    else if (base === 'o') text = [...digits].map(char => parseInt(char, 8).toString(2).padStart(3, '0')).join('');
+    else { try { text = BigInt(digits).toString(2); } catch { return undefined; } }
+  } else if (!/^[01xz]+$/.test(text)) {
+    if (/^[0-9a-f]+$/.test(text)) text = [...text].map(char => char === 'x' || char === 'z' ? char.repeat(4) : parseInt(char, 16).toString(2).padStart(4, '0')).join('');
+    else return undefined;
+  }
+  const bits = [...text].reverse().map(bit => bit === 'z' ? 'z' as Logic : bit === '1' ? '1' as Logic : bit === '0' ? '0' as Logic : 'x' as Logic);
+  return bits.length ? bits : undefined;
+}
+function xsimValueWidth(values: string[]) {
+  let width = 1;
+  for (const value of values) {
+    const bits = parseXsimBits(value);
+    if (bits) width = Math.max(width, bits.length);
+  }
+  return width;
+}
+function debugScopeTree(signals: Signal[], fileLabel: string) {
+  const rootName = `Vivado Debug · ${fileLabel}`;
+  const rootId = JSON.stringify([rootName]);
+  const scopes = new Map<string, Scope>();
+  const root: Scope = { id: rootId, label: rootName, parts: [], signalIds: [] };
+  scopes.set(rootId, root);
+  const ensure = (path: string[]): Scope => {
+    let current = root;
+    let chain: string[] = [rootName];
+    for (const segment of path) {
+      chain = [...chain, segment];
+      const id = JSON.stringify(chain);
+      let scope = scopes.get(id);
+      if (!scope) {
+        scope = { id, label: segment, parts: [], signalIds: [] };
+        scopes.set(id, scope);
+      }
+      current = scope;
+    }
+    return current;
+  };
+  for (const signal of signals) {
+    const segments = signal.name.replaceAll('\\', '/').split(/[\/.]+/).filter(Boolean);
+    const leaf = segments.pop() ?? signal.name;
+    const scope = ensure(segments);
+    scope.signalIds.push(signal.id);
+    signal.id = JSON.stringify(['dbg', signal.id, leaf]);
+  }
+  return { rootId, scopes: [...scopes.values()] };
+}
+function updateDebugWaveform(rebuild = false) {
+  if (!debugWatch.length) return;
+  const signature = debugWatch.join('\n');
+  const baseDesign = debugBaseDesign;
+  let debugSignals: Signal[];
+  let waves: Frame['waves'];
+  let treeScopes: Scope[];
+  let treeRootId: string;
+  let nextDesign: Design;
+  let rootScopeId: string;
+  const endTimePs = Math.max(1, debugSamples.at(-1)?.timePs ?? debugTimePs, debugTimePs);
+  if (rebuild || !debugWaveDesign || signature !== debugWaveSignature) {
+    debugWaveSignature = signature;
+    const offset = baseDesign ? baseDesign.bitCount : 0;
+    let addedBits = 0;
+    const rawSignals: Signal[] = debugWatch.map((path, index) => {
+      const leaf = path.replaceAll('\\', '/').split(/[\/.]+/).filter(Boolean).at(-1) ?? path;
+      const width = xsimValueWidth(debugSamples.map(sample => sample.values[index] ?? ''));
+      const bits = Array.from({ length: width }, (_, bit) => offset + addedBits + bit);
+      addedBits += width;
+      return {
+        id: `sig-${index}`,
+        name: path,
+        bits,
+        width,
+        clock: /(?:^|[._])(clk|clock)(?:$|[._0-9])/i.test(leaf),
+        editable: false,
+        signed: false,
+      };
+    });
+    const tree = debugScopeTree(rawSignals, input('debug-top').value.trim() || 'xsim');
+    debugSignals = rawSignals;
+    treeScopes = tree.scopes;
+    treeRootId = tree.rootId;
+    waves = {};
+    debugSignals.forEach((signal, index) => {
+      const changes: { time: number; value: Vector }[] = [];
+      for (const sample of debugSamples) {
+        const bits = parseXsimBits(sample.values[index] ?? '');
+        if (!bits) continue;
+        const value = Array.from({ length: signal.width }, (_, bit): Logic => bits[bit] ?? '0');
+        const last = changes.at(-1);
+        if (last && last.time === sample.timePs) last.value = value;
+        else if (!last || last.value.join('') !== value.join('')) changes.push({ time: sample.timePs, value });
+      }
+      if (!changes.length) changes.push({ time: 0, value: Array.from({ length: signal.width }, (): Logic => 'x') });
+      else if (changes[0].time > 0) changes.unshift({ time: 0, value: Array.from({ length: signal.width }, (): Logic => 'x') });
+      waves[signal.id] = changes;
+    });
+    if (baseDesign) {
+      nextDesign = {
+        ...baseDesign,
+        signals: [...baseDesign.signals, ...debugSignals],
+        bitCount: offset + addedBits,
+      };
+      for (const designSignal of baseDesign.signals) {
+        if (!designSignal.bits) continue;
+        const rawName = designSignal.name;
+        const match = debugSignals.find(signal => signal.width === designSignal.width && (signal.name === rawName || signal.name.endsWith('/' + rawName) || signal.name.endsWith('.' + rawName)));
+        if (match) waves[designSignal.id] = waves[match.id];
+      }
+      rootScopeId = baseDesign.root;
+    } else {
+      nextDesign = {
+        root: treeRootId,
+        scopes: treeScopes,
+        signals: debugSignals, cells: [], constants: [], initial: new Map(), bitCount: addedBits,
+      };
+      rootScopeId = treeRootId;
+    }
+    debugWaveDesign = nextDesign;
+    externalSimulation = true;
+    design = nextDesign;
+    resetSignalTree({ ...nextDesign, root: treeRootId, scopes: treeScopes });
+    memory.load(nextDesign.memories ?? [], undefined);
+    probes.clear(); displayRadices.clear(); cellDelays.clear(); clockOverrides.clear();
+    watched = new Set(debugSignals.map(signal => signal.id));
+    scopes = [rootScopeId];
+    stepPs = 1;
+    orderDebugWaveView(endTimePs, true);
+  } else {
+    nextDesign = debugWaveDesign;
+    debugSignals = nextDesign.signals.slice(baseDesign ? baseDesign.signals.length : 0);
+    waves = {};
+    debugSignals.forEach((signal, index) => {
+      const changes: { time: number; value: Vector }[] = [];
+      for (const sample of debugSamples) {
+        const bits = parseXsimBits(sample.values[index] ?? '');
+        if (!bits) continue;
+        const value = Array.from({ length: signal.width }, (_, bit): Logic => bits[bit] ?? '0');
+        const last = changes.at(-1);
+        if (last && last.time === sample.timePs) last.value = value;
+        else if (!last || last.value.join('') !== value.join('')) changes.push({ time: sample.timePs, value });
+      }
+      if (!changes.length) changes.push({ time: 0, value: Array.from({ length: signal.width }, (): Logic => 'x') });
+      else if (changes[0].time > 0) changes.unshift({ time: 0, value: Array.from({ length: signal.width }, (): Logic => 'x') });
+      waves[signal.id] = changes;
+    });
+    if (baseDesign) for (const designSignal of baseDesign.signals) {
+      if (!designSignal.bits) continue;
+      const match = debugSignals.find(signal => signal.width === designSignal.width && (signal.name === designSignal.name || signal.name.endsWith('/' + designSignal.name) || signal.name.endsWith('.' + designSignal.name)));
+      if (match) waves[designSignal.id] = waves[match.id];
+    }
+    orderDebugWaveView(endTimePs, false);
+  }
+  debugWaveTimeEnd = endTimePs;
+  const frameData: Frame = { version: -1, computed: endTimePs, cursor: Math.min(endTimePs, debugTimePs), values: [], waves };
+  cursor = Math.min(endTimePs, debugTimePs);
+  frameData.values = sampleExternalValues(nextDesign, frameData, cursor);
+  externalFrame = frameData;
+  debugWaveFrame = frameData;
+  frame = frameData;
+  pendingFrame = undefined;
+  version++;
+  end = endTimePs;
+  draw();
+  updateNavigation();
+}
+function orderDebugWaveView(endTimePs: number, reset: boolean) {
+  end = Math.max(1, endTimePs);
+  if (reset || viewSpan <= 0 || viewEnd() < Math.min(end, debugTimePs)) {
+    viewStart = 0;
+    viewSpan = end;
+  }
+  if (viewEnd() > end) { viewStart = 0; viewSpan = end; }
+  input('step-size').value = '1';
+  input('period').value = String(Math.max(2, Math.min(end, 20)) / 1000);
+  input('end').value = String(end / 1000);
+}
+function pushDebugSample(timePs: number, values: string[]) {
+  if (!debugWatch.length) return;
+  debugTimePs = timePs;
+  if (!debugSamples.length || debugSamples.at(-1)!.timePs <= timePs) {
+    if (debugSamples.length && debugSamples.at(-1)!.timePs === timePs) debugSamples[debugSamples.length - 1] = { timePs, values: [...values] };
+    else debugSamples.push({ timePs, values: [...values] });
+  } else {
+    debugSamples = [{ timePs, values: [...values] }];
+  }
+  updateDebugWaveform();
+}
+function jumpToBreakpoint(log: string) {
+  const patterns: RegExp[] = [
+    /file[:\s]+["']?([^\s"',:]+\.(?:svh?|vh?))["']?[\s,]*(?:line|:)[\s]*(\d+)/i,
+    /line[:\s]+(\d+)[\s,]+(?:of\s+)?file[:\s]+["']?([^\s"',:]+\.(?:svh?|vh?))/i,
+    /([^\s"',:()]+\.(?:svh?|vh?))[:(](\d+)\)?/i,
+  ];
+  let file: string | undefined;
+  let line: number | undefined;
+  for (const pattern of patterns) {
+    const match = pattern.exec(log);
+    if (!match) continue;
+    if (/^line/i.test(match[0])) { line = Number(match[1]); file = match[2]; }
+    else { file = match[1]; line = Number(match[2]); }
+    if (file && Number.isFinite(line) && line > 0) break;
+  }
+  if (!file || !line) return;
+  const open = findOpenFileForBreakpoint(file);
+  if (!open) return;
+  jumpTo(open, line);
+  status(message('debugBreakpointHit') + ' · ' + open.source.name + ':' + line);
 }
 function setDebugControls() {
   const active = !!debugSession;
@@ -2681,12 +2919,20 @@ async function runDebugCommand(command: Parameters<typeof window.desktop.vivadoD
 }
 async function refreshDebugTime() {
   const response = await runDebugCommand({ type: 'time' });
-  if (response) el('debug-time').textContent = response.value?.trim() || '—';
+  if (!response) return;
+  const text = response.value?.trim() || '—';
+  el('debug-time').textContent = text;
+  const parsed = parseXsimTimePs(response.value);
+  if (parsed !== undefined) debugTimePs = parsed;
 }
 async function refreshDebugValues() {
   if (!debugSession || !debugWatch.length) return;
   const response = await runDebugCommand({ type: 'getValues', paths: [...debugWatch] });
-  if (response?.ok && response.value !== undefined) updateDebugWatchValues(response.value.split('|'));
+  if (response?.ok && response.value !== undefined) {
+    debugLastValues = response.value.split('|');
+    updateDebugWatchValues(debugLastValues);
+    pushDebugSample(debugTimePs, debugLastValues);
+  }
 }
 async function loadDebugSignalList() {
   const response = await runDebugCommand({ type: 'listSignals' });
@@ -2763,6 +3009,7 @@ function openDebugPanel() {
   renderDebugBreakpoints();
   setDebugControls();
   showInspector('debug');
+  workspace.showSplit();
   workspace.revealInspector();
   select('debug-top').focus();
 }
@@ -2822,6 +3069,11 @@ button('debug-start').onclick = async () => {
       return;
     }
     debugSession = result.sessionId;
+    debugBaseDesign = debugBaseDesign ?? design;
+    debugSamples = [];
+    debugTimePs = 0;
+    debugLastValues = [];
+    debugWaveSignature = '';
     for (const bp of breakpoints) {
       const file = breakpointFile(bp);
       const response = await runDebugCommand({ type: 'addBreakpoint', file, line: bp.line, condition: bp.condition });
@@ -2852,7 +3104,7 @@ button('debug-run').onclick = async () => {
       await refreshDebugValues();
       if (!response) break;
       const text = (response.log + ' ' + (response.error ?? '')).toLowerCase();
-      if (/break\s*point|breakpoint|break.*hit|hit.*break|stopped at/.test(text)) { status(message('debugBreakpointHit')); break; }
+      if (/break\s*point|breakpoint|break.*hit|hit.*break|stopped at/.test(text)) { jumpToBreakpoint(response.log + '\n' + (response.error ?? '')); status(message('debugBreakpointHit')); break; }
       if (/simulation.*(?:finish|complete)|finished|end of simulation/.test(text)) { status(message('debugFinished')); break; }
       if (!response.ok) break;
     }
@@ -2876,6 +3128,8 @@ button('debug-restart').onclick = async () => {
   debugBusy = true; setDebugControls();
   try {
     await runDebugCommand({ type: 'restart' });
+    debugSamples = [];
+    debugTimePs = 0;
     await refreshDebugTime();
     await refreshDebugValues();
   } finally { debugBusy = false; setDebugControls(); }
@@ -2886,6 +3140,9 @@ button('debug-stop').onclick = async () => {
   const id = debugSession;
   debugSession = undefined;
   debugSignalObjects = [];
+  debugBaseDesign = undefined;
+  debugWaveDesign = undefined;
+  debugWaveFrame = undefined;
   try { await window.desktop.vivadoDebugStop(id); } catch { /* Session may have exited. */ }
   if (inspector === 'debug') renderInspector();
   appendDebugOutput(t('debugSessionStopped'));
