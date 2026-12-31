@@ -2239,6 +2239,7 @@ endmodule`);
   await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=testbench]').click()");
   await evaluate("document.getElementById('tb-top').value='tb'; document.getElementById('tb-run').click()");
   await wait("!document.getElementById('testbench-dialog').open && document.getElementById('workspace').dataset.editor === 'split' && document.querySelector('.watch-name')?.textContent.includes('clk') && document.getElementById('status').textContent.includes('external.vcd')", 'testbench simulation jumps to VCD waveform');
+  assert(await evaluate("[...document.querySelectorAll('.watch-name')].some(node => node.textContent.includes('clk') && node.title === 'tb.clk')"), 'waveform watch names are short with full path in title');
   console.log('OK testbench simulation jumps directly to built-in waveform viewer');
   await evaluate("document.querySelector('.monaco-editor textarea').focus()");
   await key('F9');

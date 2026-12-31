@@ -107,7 +107,8 @@ export class Waveform {
         const remove = document.createElement('button');
         remove.className = 'watch-remove close-icon';
         const name = document.createElement('span');
-        name.className = 'watch-name'; name.textContent = (signal.clock ? '◷ ' : '') + signal.name; name.title = signal.name;
+        const shortName = signal.name.split('.').filter(Boolean).at(-1) ?? signal.name;
+        name.className = 'watch-name'; name.textContent = (signal.clock ? '◷ ' : '') + shortName; name.title = signal.name;
         const value = document.createElement('span');
         value.className = 'watch-value';
         const base = document.createElement('button');
