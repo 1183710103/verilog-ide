@@ -10,6 +10,7 @@ import { quickFixesFor } from '../src/quick-fixes';
 import { parseSdcClockPeriod, parseTiming, parseUtilization, summarizeVivado } from '../src/vivado-report';
 import { detectNetlistTop, xilinxStubVerilog } from '../src/netlist-import';
 import { parseVcd } from '../src/vcd';
+import { isTestbenchSource } from '../src/testbench';
 import { debugCommandBody, startVivadoDebug, stopVivadoDebug, vivadoDebugCommand } from '../src/vivado-debug';
 import { chmod } from 'node:fs/promises';
 import { checkStorage, type Memory } from '../src/memory';
@@ -58,6 +59,16 @@ await test('source breadcrumbs skip comments, strings and definitions and keep u
   assert.equal(text.slice(ranges[1].start, ranges[1].end), 'module \\cpu.core ; endmodule');
   assert.equal(ranges[2].end, text.length);
   assert.deepEqual(['mod.sv', 'code.V', 'defs.svh', 'defs.vh', 'other'].map(fileKind), ['SV', 'V', 'SVH', 'VH', 'HDL']);
+});
+
+await test('testbench detection excludes tb files from built-in synthesis but keeps RTL files', () => {
+  assert.equal(isTestbenchSource('counter_tb.sv', 'module counter_tb; endmodule'), true);
+  assert.equal(isTestbenchSource('tb_counter.v', 'module tb_counter; endmodule'), true);
+  assert.equal(isTestbenchSource('testbench.sv', 'module top; endmodule'), true);
+  assert.equal(isTestbenchSource('design.sv', 'module tb_top; endmodule'), true);
+  assert.equal(isTestbenchSource('design.sv', 'module top; initial begin #10 $finish; end endmodule'), true);
+  assert.equal(isTestbenchSource('counter.sv', 'module counter(input logic clk, output logic q); always_ff @(posedge clk) q <= ~q; endmodule'), false);
+  assert.equal(isTestbenchSource('rom.v', 'module rom; reg [7:0] mem [0:3]; initial $readmemh("data.hex", mem); endmodule'), false);
 });
 
 await test('VCD parser handles timescale, hierarchy, dumpvars, vectors and scalar changes', () => {

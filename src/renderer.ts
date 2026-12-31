@@ -19,6 +19,7 @@ import { Waveform } from './wave';
 import { bindModulePath, createTab, fileKind, moduleRanges } from './source-editor';
 import { formatVerilog } from './formatter';
 import { parseVcd } from './vcd';
+import { isTestbenchSource } from './testbench';
 import { extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
 import { quickFixesFor } from './quick-fixes';
 import { bindSynthesisSettings } from './synthesis-settings';
@@ -48,6 +49,21 @@ const settings = bindSynthesisSettings(() => selectedMode, mode => {
   queueLint();
   persistSoon();
 });
+type SimulatorBackend = 'internal' | 'iverilog' | 'vivado';
+const simulatorKey = 'verilog-ide-simulator-backend';
+const simulatorSelect = select('simulator-backend');
+let simulatorBackend: SimulatorBackend = 'internal';
+try {
+  const savedBackend = localStorage.getItem(simulatorKey);
+  if (savedBackend === 'internal' || savedBackend === 'iverilog' || savedBackend === 'vivado') simulatorBackend = savedBackend;
+} catch { /* Use built-in simulator by default. */ }
+simulatorSelect.value = simulatorBackend;
+simulatorSelect.onchange = () => {
+  simulatorBackend = simulatorSelect.value as SimulatorBackend;
+  try { localStorage.setItem(simulatorKey, simulatorBackend); } catch { /* Session only. */ }
+  renderTabs();
+  queueLint();
+};
 
 const sample = `module counter (
     input  logic       clk,
@@ -597,10 +613,15 @@ function status(content: Message | string, error = false) {
   el('notice').dataset.tone = error ? 'error' : success ? 'success' : 'info';
 }
 
-function snapshot() {
-  return [...files.values()].filter(file => file.enabled).map(({ source, model }) => ({ ...source, text: model.getValue() }));
+function snapshotFor(list: FileTab[]) {
+  return list.map(({ source, model }) => ({ ...source, text: model.getValue() }));
 }
+function snapshot() { return snapshotFor(enabledFiles()); }
 function enabledFiles() { return [...files.values()].filter(file => file.enabled); }
+function isTestbenchFile(file: FileTab) { return isTestbenchSource(file.source.name, file.model.getValue()); }
+function synthesisFiles() { return enabledFiles().filter(file => !isTestbenchFile(file)); }
+function synthesisSnapshot() { return snapshotFor(synthesisFiles()); }
+function lintFiles() { return simulatorBackend === 'internal' ? synthesisFiles() : enabledFiles(); }
 function addFile(source: Source) {
   const existing = [...files.values()].find(file => source.path && file.source.path === source.path);
   if (existing) return existing.source.id;
@@ -781,8 +802,8 @@ function queueLint() {
     lintStatus('');
     return;
   }
-  if (!enabledFiles().length) {
-    lintStatus(message('allFilesExcluded'));
+  if (!lintFiles().length) {
+    lintStatus(message(files.size ? 'allFilesExcluded' : 'lintOff'));
     return;
   }
   if (!settings.liveLint) {
@@ -801,7 +822,7 @@ async function lint() {
   const generation = lintGeneration;
   lintStatus(message('lintRunning'));
   try {
-    const result = await window.desktop.hdl(snapshot(), { ...settings.options, lint: settings.lint }, true);
+    const result = await window.desktop.hdl(snapshotFor(lintFiles()), { ...settings.options, lint: settings.lint }, true);
     if (generation !== lintGeneration) return;
     lintDiagnostics = result.diagnostics;
     refreshDiagnostics();
@@ -887,8 +908,57 @@ const memory = memoryEditor({
   },
 });
 let activeSynthesisJob: string | undefined;
+function detectTestbenchTop() {
+  for (const file of enabledFiles()) {
+    const text = file.model.getValue();
+    if (!/\$(?:finish|dumpvars|dumpfile|display)|\balways\s*#|\binitial\b/.test(text)) continue;
+    const ranges = moduleRanges(text);
+    const match = ranges.find(range => /(?:^|_)tb(?:$|_)|testbench/i.test(range.name)) ?? ranges[0];
+    if (match) return match.name;
+  }
+  return undefined;
+}
+
+async function runExternalBehavioral(backend: 'iverilog' | 'vivado', baseDesign?: Design) {
+  const top = settings.vivadoTools.simTop?.trim() || detectTestbenchTop() || settings.options.top;
+  if (!top) { status(message('missingSimTop'), true); return; }
+  const simulator = t(backend === 'iverilog' ? 'simulatorIcarus' : 'simulatorVivado');
+  status(message('externalSimRunning', { simulator }));
+  const jobId = crypto.randomUUID();
+  activeSynthesisJob = jobId;
+  const result = await window.desktop.testbench(snapshot(), {
+    backend, top, standard: settings.options.standard, includes: settings.options.includes,
+    defines: settings.options.defines, parameters: settings.options.parameters,
+    plusargs: [], timeoutMs: 5 * 60 * 1000, tools: settings.tools,
+  }, jobId);
+  problems.setOutput(result);
+  if (result.logMessage && typeof result.logMessage !== 'string' && result.logMessage.key === 'jobCancelled') {
+    status(message('synthCancelled'));
+    return;
+  }
+  if (!result.ok) {
+    problems.show('log');
+    status(message('testbenchFailed'), true);
+    return;
+  }
+  const name = result.vcdFileName ?? `${top}.vcd`;
+  if (!result.vcd) {
+    problems.show('log');
+    status(message('externalSimNoVcd', { simulator }), true);
+    return;
+  }
+  displayVcd(result.vcd, name, baseDesign);
+  status(message('externalSimDone', { simulator, name }));
+}
+
 async function synthesize(images?: BuildOptions['images']) {
   if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
+  const backend = simulatorBackend;
+  if (!synthesisFiles().length) {
+    if (backend !== 'internal') { await runExternalBehavioral(backend, undefined); return; }
+    status(message('noSynthesizableFiles'), true);
+    return;
+  }
   if (!images && memory.changed() && !window.confirm(t('memoryReset'))) {
     if (builtMode) setModeTab(builtMode);
     return;
@@ -906,7 +976,7 @@ async function synthesize(images?: BuildOptions['images']) {
   logMode = 'synth';
   status(message('synthRunning'));
   try {
-    const result = await window.desktop.hdl(snapshot(), currentOptions, false, jobId);
+    const result = await window.desktop.hdl(synthesisSnapshot(), currentOptions, false, jobId);
     if (synthesisQueued) return;
     if (started !== revision) { status(message('synthInputsChanged')); return; }
     if (!result.ok && result.logMessage && typeof result.logMessage !== 'string' && result.logMessage.key === 'jobCancelled') {
@@ -973,6 +1043,11 @@ async function synthesize(images?: BuildOptions['images']) {
     showScope();
     updateNavigation();
     draw();
+    if (backend !== 'internal') {
+      pendingSimulation = undefined;
+      await runExternalBehavioral(backend, nextDesign);
+      return;
+    }
     request({ type: 'load', design, timing: simTiming() });
     if (applySimulation) {
       if (cellDelays.size) request({ type: 'delays', values: Object.fromEntries(cellDelays) });
@@ -1776,11 +1851,13 @@ function renderTree() {
     icon.className = 'tree-icon';
     icon.textContent = entry.dir ? (collapsedTrees.has(entry.rel) ? '▸' : '▾') : '';
     if (!entry.dir && entry.file) {
+      const autoExcluded = simulatorBackend === 'internal' && isTestbenchFile(entry.file);
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
-      checkbox.checked = entry.file.enabled;
-      checkbox.title = t('toggleIncluded');
-      checkbox.setAttribute('aria-label', t('toggleIncluded') + ' ' + entry.name);
+      checkbox.checked = entry.file.enabled && !autoExcluded;
+      checkbox.disabled = autoExcluded;
+      checkbox.title = autoExcluded ? t('autoExcludedTb') : t('toggleIncluded');
+      checkbox.setAttribute('aria-label', (autoExcluded ? t('autoExcludedTb') : t('toggleIncluded')) + ' ' + entry.name);
       checkbox.onclick = event => event.stopPropagation();
       checkbox.onchange = () => {
         entry.file!.enabled = checkbox.checked;
@@ -1793,7 +1870,8 @@ function renderTree() {
     }
     row.append(icon);
     const name = document.createElement('span');
-    name.className = 'tree-name' + (!entry.dir && entry.file && !entry.file.enabled ? ' tree-excluded' : '');
+    const autoExcluded = !entry.dir && !!entry.file && simulatorBackend === 'internal' && isTestbenchFile(entry.file);
+    name.className = 'tree-name' + (!entry.dir && entry.file && (!entry.file.enabled || autoExcluded) ? ' tree-excluded' : '');
     name.textContent = entry.name;
     name.title = entry.rel;
     row.append(name);
@@ -2123,25 +2201,26 @@ searchInput.onkeydown = event => {
 };
 
 function sampleExternalValues(target: Design, frameData: Frame, time: number) {
-  const values: Vector = [];
+  const values: Vector = Array.from({ length: target.bitCount }, () => 'x' as Logic);
   for (const signal of target.signals) {
     if (!signal.bits) continue;
     const change = frameData.waves[signal.id]?.findLast(item => item.time <= time);
-    const vector = change?.value ?? Array<Logic>(signal.bits.length).fill('x');
-    signal.bits.forEach((bit, index) => { if (typeof bit === 'number') values[bit] = vector[index] ?? 'x'; });
+    if (!change) continue;
+    signal.bits.forEach((bit, index) => { if (typeof bit === 'number') values[bit] = change.value[index] ?? 'x'; });
   }
   return values;
 }
 
-function displayVcd(text: string, fileName: string) {
+function displayVcd(text: string, fileName: string, baseDesign?: Design) {
   const data = parseVcd(text);
   if (!data.signals.length) { status(message('vcdEmpty'), true); return; }
+  const offset = baseDesign ? baseDesign.bitCount : 0;
   const signals: Signal[] = [];
   const waves: Frame['waves'] = {};
-  let bitCount = 0;
+  let addedBits = 0;
   data.signals.forEach((item, index) => {
-    const bits = Array.from({ length: item.width }, (_, bit) => bitCount + bit);
-    bitCount += item.width;
+    const bits = Array.from({ length: item.width }, (_, bit) => offset + addedBits + bit);
+    addedBits += item.width;
     const id = JSON.stringify(['vcd', String(index), item.name]);
     signals.push({
       id, name: item.name, bits, width: item.width,
@@ -2150,12 +2229,36 @@ function displayVcd(text: string, fileName: string) {
     });
     waves[id] = item.changes.map(change => ({ time: change.time, value: change.value }));
   });
-  const scopeId = JSON.stringify(['vcd-root']);
-  const nextDesign: Design = {
-    root: scopeId,
-    scopes: [{ id: scopeId, label: fileName, parts: [], signalIds: signals.map(signal => signal.id) }],
-    signals, cells: [], constants: [], initial: new Map(), bitCount,
-  };
+  const scopeId = JSON.stringify(['vcd-root', fileName]);
+  let nextDesign: Design;
+  let rootScopeId: string;
+  if (baseDesign) {
+    nextDesign = {
+      ...baseDesign,
+      signals: [...baseDesign.signals, ...signals],
+      scopes: [...baseDesign.scopes, { id: scopeId, label: fileName, parts: [], signalIds: signals.map(signal => signal.id) }],
+      bitCount: offset + addedBits,
+    };
+    // Map testbench/RTL signals in the VCD to the synthesized schematic
+    // signals by hierarchical suffix, so the schematic still shows live values.
+    for (const designSignal of baseDesign.signals) {
+      if (!designSignal.bits) continue;
+      const matches = data.signals
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => item.width === designSignal.width && (item.name === designSignal.name || item.name.endsWith('.' + designSignal.name)))
+        .sort((a, b) => a.item.name.length - b.item.name.length);
+      const match = matches[0];
+      if (match) waves[designSignal.id] = waves[signals[match.index].id];
+    }
+    rootScopeId = baseDesign.root;
+  } else {
+    nextDesign = {
+      root: scopeId,
+      scopes: [{ id: scopeId, label: fileName, parts: [], signalIds: signals.map(signal => signal.id) }],
+      signals, cells: [], constants: [], initial: new Map(), bitCount: addedBits,
+    };
+    rootScopeId = scopeId;
+  }
   const endTime = Math.max(1, data.endTime);
   const external: Frame = { version: -1, computed: endTime, cursor: 0, values: [], waves };
   external.values = sampleExternalValues(nextDesign, external, 0);
@@ -2164,7 +2267,7 @@ function displayVcd(text: string, fileName: string) {
   externalFrame = external;
   design = nextDesign;
   resetSignalTree(nextDesign);
-  memory.load([], undefined);
+  memory.load(nextDesign.memories ?? [], undefined);
   probes.clear(); displayRadices.clear(); cellDelays.clear(); clockOverrides.clear();
   const depths = signals.map(signal => signal.name.split('.').length);
   const minDepth = Math.min(...depths);
@@ -2172,7 +2275,7 @@ function displayVcd(text: string, fileName: string) {
   if (preferred.length < Math.min(4, signals.length)) preferred = signals.filter((_, index) => depths[index] <= minDepth + 2);
   watched = new Set(preferred.slice(0, 24).map(signal => signal.id));
   if (!watched.size) watched = new Set(signals.slice(0, 16).map(signal => signal.id));
-  scopes = [scopeId];
+  scopes = [rootScopeId];
   stepPs = Math.max(1, data.timescalePs);
   end = endTime;
   viewStart = 0; viewSpan = end; cursor = 0; period = Math.max(2, Math.min(end, period));
@@ -2183,9 +2286,11 @@ function displayVcd(text: string, fileName: string) {
   pendingFrame = undefined;
   version++;
   chipType = ''; simulationError = '';
-  buildRevision = revision;
-  builtMode = 'gate';
-  setModeTab('gate');
+  if (!baseDesign) {
+    buildRevision = revision;
+    builtMode = 'gate';
+    setModeTab('gate');
+  }
   renderSynthesisStatus();
   renderInspector();
   showScope();
@@ -2244,11 +2349,12 @@ async function displayNetlistText(text: string, top: string | undefined, fileNam
 }
 async function exportNetlist(format: 'verilog' | 'json') {
   if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
+  if (!synthesisFiles().length) { status(message('noSynthesizableFiles'), true); return; }
   if (synthesisBusy) { status(message('synthRunning'), true); return; }
   const jobId = crypto.randomUUID();
   status(message('exportingNetlist'));
   try {
-    const result = await window.desktop.hdl(snapshot(), { ...settings.options, exportNetlist: format }, false, jobId);
+    const result = await window.desktop.hdl(synthesisSnapshot(), { ...settings.options, exportNetlist: format }, false, jobId);
     problems.setOutput(result);
     if (!result.ok || !result.netlistText) {
       problems.show(result.diagnostics.length ? 'diagnostics' : 'log');
@@ -2268,7 +2374,8 @@ let vivadoJob: string | undefined;
 let lastVivado: VivadoResult | undefined;
 
 function openTestbenchDialog() {
-  input('tb-top').value = settings.options.top || el('source-module').textContent || '';
+  input('tb-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || settings.options.top || el('source-module').textContent || '';
+  select('tb-backend').value = simulatorBackend === 'internal' ? 'iverilog' : simulatorBackend;
   el('tb-output').textContent = '';
   button('tb-run').disabled = button('tb-close').disabled = false;
   button('tb-cancel-run').hidden = true;
@@ -2368,7 +2475,7 @@ async function runVivado() {
   el('vivado-output').textContent = t('vivadoRunning');
   status(message('vivadoRunning'));
   try {
-    const result = await window.desktop.vivado(snapshot(), {
+    const result = await window.desktop.vivado(synthesisSnapshot().length ? synthesisSnapshot() : snapshot(), {
       top, part,
       sdc: input('vivado-sdc').value.trim() || undefined,
       standard: settings.options.standard,
@@ -2533,7 +2640,7 @@ async function syncDebugBreakpoints() {
   }
 }
 function openDebugDialog() {
-  input('debug-top').value = settings.options.top || el('source-module').textContent || '';
+  input('debug-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || settings.options.top || el('source-module').textContent || '';
   input('debug-bp-file').value = files.get(active)?.source.path ?? '';
   input('debug-bp-line').value = String(editor.getPosition()?.lineNumber ?? 1);
   input('debug-bp-condition').value = '';

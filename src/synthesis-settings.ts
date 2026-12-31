@@ -50,6 +50,7 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
       vivadoBin: input('vivado-bin').value.trim(),
       vivadoPart: input('vivado-part').value.trim(),
       sdcFile: input('sdc-file').value.trim(),
+      simTop: input('sim-top').value.trim(),
     };
   }
 
@@ -202,7 +203,7 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
     standard.value = saved.standard;
     input('top').value = saved.top;
     for (const id of ['includes', 'defines', 'parameters'] as const) area(id).value = saved[id].join('\n');
-    for (const [id, value] of [['iverilog-bin', savedTools.iverilogBin], ['vivado-bin', savedTools.vivadoBin], ['vivado-part', savedTools.vivadoPart], ['sdc-file', savedTools.sdcFile]] as const) input(id).value = value;
+    for (const [id, value] of [['iverilog-bin', savedTools.iverilogBin], ['vivado-bin', savedTools.vivadoBin], ['vivado-part', savedTools.vivadoPart], ['sdc-file', savedTools.sdcFile], ['sim-top', savedTools.simTop]] as const) input(id).value = value;
     lint.open();
     activate('general');
     drafts.clear();
@@ -244,7 +245,7 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
         const valid = (key: keyof typeof savedTools, value: unknown) => typeof value === 'string' && value.length < 1024;
         const next = { ...savedTools };
         let toolsChanged = false;
-        for (const key of ['iverilogBin', 'vivadoBin', 'vivadoPart', 'sdcFile'] as const) {
+        for (const key of ['iverilogBin', 'vivadoBin', 'vivadoPart', 'sdcFile', 'simTop'] as const) {
           if (valid(key, state.tools[key])) { next[key] = state.tools[key] as string; toolsChanged = true; }
         }
         if (toolsChanged) { savedTools = next; changed = true; }

@@ -154,7 +154,7 @@ h2 { margin: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 
 /* Use the space left by the native window controls, including longer English labels. */
 .appbar:lang(en) { --long-labels: true; }
-@container titlebar (width < 1306px) or ((width < 1384px) and style(--long-labels: true)) {
+@container titlebar (width < 1560px) or ((width < 1620px) and style(--long-labels: true)) {
   .transport, #timing { gap: 11px; }
   #timing { margin: 0; }
   #timing label { gap: 6px; font-size: 12px; }
@@ -180,8 +180,7 @@ h2 { margin: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 @container titlebar (width < 1000px) {
   .transport, #timing { gap: 8px; }
   #timing label > span:last-child { width: 71px; }
-  .brand { font-size: 14px; gap: 5px; }
-  .appbar .brand-mark { width: 20px; }
+  .brand { display: none; }
   #interface-language { padding-inline: 8px 2px; }
 }
 @container titlebar (width < 828px) {
@@ -1169,3 +1168,15 @@ dialog input[role="switch"]:checked::before { margin-left: auto; background: #11
   box-shadow: 0 0 0 1px #7a1218;
 }
 :root[data-theme="light"] .monaco-editor .breakpoint-glyph::after { box-shadow: 0 0 0 1px #9b1c24; }
+
+#simulator-backend {
+  flex: none; min-height: 28px; max-width: 108px; padding: 2px 5px;
+  border-color: var(--line); background: var(--input); color: var(--text);
+  font-size: 12px; -webkit-app-region: no-drag;
+}
+@container titlebar (width < 1080px) {
+  #simulator-backend { max-width: 96px; font-size: 11px; }
+}
+@container titlebar (width < 1000px) {
+  #simulator-backend { max-width: 82px; padding-inline: 4px; }
+}

@@ -2232,13 +2232,13 @@ endmodule`);
   await evaluate("document.getElementById('tb-close').click()");
   ipcMain.removeHandler('testbench');
   ipcMain.handle('testbench', async () => ({
-    ok: true, log: '[iverilog] fake\nsim-ok', command: '', vcdFileName: 'tb.vcd',
+    ok: true, log: '[iverilog] fake\nsim-ok', command: '', vcdFileName: 'external.vcd',
     vcd: ['$timescale 1ns $end', '$scope module tb $end', '$var wire 1 ! clk $end', '$var wire 4 " count [3:0] $end',
       '$upscope $end', '$enddefinitions $end', '$dumpvars', '0!', 'b0000 "', '$end', '#5', '1!', '#10', '0!', 'b1010 "'].join('\n'),
   }));
   await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=testbench]').click()");
   await evaluate("document.getElementById('tb-top').value='tb'; document.getElementById('tb-run').click()");
-  await wait("!document.getElementById('testbench-dialog').open && document.getElementById('workspace').dataset.editor === 'split' && document.querySelector('.watch-name')?.textContent.includes('clk') && document.getElementById('status').textContent.includes('tb.vcd')", 'testbench simulation jumps to VCD waveform');
+  await wait("!document.getElementById('testbench-dialog').open && document.getElementById('workspace').dataset.editor === 'split' && document.querySelector('.watch-name')?.textContent.includes('clk') && document.getElementById('status').textContent.includes('external.vcd')", 'testbench simulation jumps to VCD waveform');
   console.log('OK testbench simulation jumps directly to built-in waveform viewer');
   await evaluate("document.querySelector('.monaco-editor textarea').focus()");
   await key('F9');
@@ -2247,6 +2247,10 @@ endmodule`);
   await wait("!document.querySelector('.breakpoint-glyph')", 'F9 removes editor breakpoint glyph');
   await key('F9');
   await wait("!!document.querySelector('.breakpoint-glyph')", 'editor breakpoint can be added again');
+  await evaluate("(() => { const backend = document.getElementById('simulator-backend'); backend.value='iverilog'; backend.dispatchEvent(new Event('change')); document.getElementById('synthesize').click(); })()");
+  await wait("document.getElementById('status').textContent.includes('external.vcd') && !!document.querySelector('#schematic svg[aria-label=project_top]') && document.querySelector('.watch-name')?.textContent.includes('clk') && !document.getElementById('synthesize').disabled", 'unified external backend synth keeps schematic and waveform');
+  await evaluate("(() => { const backend = document.getElementById('simulator-backend'); backend.value='internal'; backend.dispatchEvent(new Event('change')); })()");
+  console.log('OK top simulator selector runs external backend while keeping schematic and waveform');
   ipcMain.removeHandler('vivado');
   ipcMain.handle('vivado', async () => ({
     ok: true, log: 'vivado ok', utilization: '| Slice LUTs | 12 |', timing: '| WNS(ns) |',

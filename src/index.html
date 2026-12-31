@@ -15,6 +15,11 @@
         <path d="M9 2v2.5M15 2v2.5M9 19.5V22M15 19.5V22M2 9h2.5M2 15h2.5M19.5 9H22M19.5 15H22"/>
       </svg>Verilog IDE
     </div>
+    <select id="simulator-backend" data-i18n-title="simulatorBackend" data-i18n-aria-label="simulatorBackend">
+      <option value="internal" data-i18n="simulatorInternal"></option>
+      <option value="iverilog" data-i18n="simulatorIcarus"></option>
+      <option value="vivado" data-i18n="simulatorVivado"></option>
+    </select>
     <div class="transport-slot">
       <section id="transport" class="transport" data-i18n-aria-label="simulationControls" hidden>
         <form id="timing">
@@ -483,6 +488,7 @@
               <div class="tool-path"><input id="sdc-file" spellcheck="false" autocomplete="off"><button type="button" id="pick-sdc" data-i18n="browse"></button></div>
             </label>
           </div>
+          <label data-i18n-title="simTopHint"><span data-i18n="simTop"></span><input id="sim-top" spellcheck="false" autocomplete="off" placeholder="tb_counter"></label>
           <div class="tool-check-row">
             <button type="button" id="validate-tools" data-i18n="validateTools"></button>
             <span id="tool-check-status" role="status"></span>
