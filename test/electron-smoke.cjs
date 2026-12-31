@@ -2261,6 +2261,7 @@ endmodule`);
     netlist: 'module project_top(input wire a, output wire y); assign y = a; endmodule', netlistName: 'project_top-vivado.v',
   }));
   await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=vivado]').click()");
+  assert(await evaluate("document.getElementById('vivado-part-field').list?.id === 'vivado-part-list' && [...document.getElementById('vivado-part-list').options].some(option => option.value === 'xc7a35tcpg236-1')"), 'Vivado part candidate list is available');
   await evaluate("document.getElementById('vivado-top').value='project_top'; document.getElementById('vivado-part-field').value='xc7a35tcpg236-1'; document.getElementById('vivado-run').click()");
   await wait("document.getElementById('vivado-summary').textContent.includes('99') && !document.getElementById('vivado-save-netlist').hidden", 'Vivado summary and netlist button');
   ipcMain.removeHandler('saveText');

@@ -52,7 +52,7 @@ const messages = {
   vivadoBin: ["Vivado bin 目录", "Vivado bin directory"],
   vivadoHint: ["包含 vivado、xvlog、xelab、xsim（Windows 为 .bat 文件）的目录。留空时从 PATH 查找。", "Directory containing vivado, xvlog, xelab and xsim (.bat files on Windows). Leave empty to use PATH."],
   vivadoPart: ["Vivado 器件型号", "Vivado part"],
-  vivadoPartHint: ["用于 Vivado 综合、布局布线和时序分析的 part，例如 xc7a35tcpg236-1。", "Part used for Vivado synthesis, implementation and timing, for example xc7a35tcpg236-1."],
+  vivadoPartHint: ["用于 Vivado 综合、布局布线和时序分析的 part。可点击输入框从候选列表选择常见 Artix-7、Spartan-7、Kintex-7、Zynq-7000、Virtex-7、UltraScale 型号，也可直接输入自定义型号。", "Part used for Vivado synthesis, implementation and timing. Pick a common Artix-7, Spartan-7, Kintex-7, Zynq-7000, Virtex-7 or UltraScale part from the list, or type a custom part."],
   sdcFile: ["SDC 约束文件", "SDC constraint file"],
   sdcHint: ["用于 Vivado 综合与实现的时序约束文件；留空时报告未约束时序。", "Timing constraint file used by Vivado synthesis and implementation; leave empty for unconstrained timing."],
   runTestbench: ["运行测试平台仿真…", "Run testbench simulation..."],

@@ -349,6 +349,45 @@
     <span id="source-language" hidden></span>
   </footer>
   <div id="signal-menu" class="signal-menu" role="menu" hidden></div>
+  <datalist id="vivado-part-list">
+      <option value="xc7a12tcpg238-1" label="Artix-7"></option>
+      <option value="xc7a35tcpg236-1" label="Artix-7"></option>
+      <option value="xc7a35tcsg324-1" label="Artix-7"></option>
+      <option value="xc7a35tfgg484-1" label="Artix-7"></option>
+      <option value="xc7a50tfgg484-1" label="Artix-7"></option>
+      <option value="xc7a75tfgg484-1" label="Artix-7"></option>
+      <option value="xc7a100tcsg324-1" label="Artix-7"></option>
+      <option value="xc7a100tfgg484-1" label="Artix-7"></option>
+      <option value="xc7a200tsbg484-1" label="Artix-7"></option>
+      <option value="xc7s15ftgb196-1" label="Spartan-7"></option>
+      <option value="xc7s25csga225-1" label="Spartan-7"></option>
+      <option value="xc7s50csga324-1" label="Spartan-7"></option>
+      <option value="xc7s50fgga484-1" label="Spartan-7"></option>
+      <option value="xc7s100fgga676-1" label="Spartan-7"></option>
+      <option value="xc7k70tfbg484-1" label="Kintex-7"></option>
+      <option value="xc7k70tfbg676-1" label="Kintex-7"></option>
+      <option value="xc7k160tffg676-1" label="Kintex-7"></option>
+      <option value="xc7k325tffg900-2" label="Kintex-7"></option>
+      <option value="xc7k410tffg900-2" label="Kintex-7"></option>
+      <option value="xc7z010clg400-1" label="Zynq-7000"></option>
+      <option value="xc7z010clg400-2" label="Zynq-7000"></option>
+      <option value="xc7z020clg400-1" label="Zynq-7000"></option>
+      <option value="xc7z020clg400-2" label="Zynq-7000"></option>
+      <option value="xc7z020clg484-1" label="Zynq-7000"></option>
+      <option value="xc7z035ffg676-2" label="Zynq-7000"></option>
+      <option value="xc7z045ffg900-2" label="Zynq-7000"></option>
+      <option value="xc7z100ffg900-2" label="Zynq-7000"></option>
+      <option value="xc7v585tffg1761-2" label="Virtex-7"></option>
+      <option value="xc7v2000tflg1925-2" label="Virtex-7"></option>
+      <option value="xc7vx485tffg1761-2" label="Virtex-7"></option>
+      <option value="xcku040-ffva1156-2-e" label="UltraScale"></option>
+      <option value="xcku060-ffva1156-2-e" label="UltraScale"></option>
+      <option value="xcku115-flvb2104-2-e" label="UltraScale"></option>
+      <option value="xcku5p-ffvb676-2-e" label="UltraScale+ / Zynq UltraScale+"></option>
+      <option value="xczu3eg-sbva484-1-e" label="UltraScale+ / Zynq UltraScale+"></option>
+      <option value="xczu7ev-ffvc1156-2-e" label="UltraScale+ / Zynq UltraScale+"></option>
+      <option value="xczu9eg-ffvb1156-2-e" label="UltraScale+ / Zynq UltraScale+"></option>
+  </datalist>
   <dialog id="file-dialog" class="tool-dialog" aria-labelledby="file-dialog-title">
     <form method="dialog" id="file-dialog-form">
       <h2 id="file-dialog-title"></h2>
@@ -395,7 +434,7 @@
       <div class="tool-body job-body">
         <div class="tool-pair">
           <label><span data-i18n="vivadoTop"></span><input id="vivado-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
-          <label><span data-i18n="vivadoPart"></span><input id="vivado-part-field" required spellcheck="false" placeholder="xc7a35tcpg236-1"></label>
+          <label><span data-i18n="vivadoPart"></span><input id="vivado-part-field" list="vivado-part-list" required spellcheck="false" autocomplete="off" placeholder="xc7a35tcpg236-1"></label>
         </div>
         <label><span data-i18n="sdcFile"></span>
           <div class="tool-path"><input id="vivado-sdc" spellcheck="false" autocomplete="off"><button type="button" id="vivado-pick-sdc" data-i18n="browse"></button></div>
@@ -476,7 +515,7 @@
             <small data-i18n="vivadoHint"></small>
           </label>
           <div class="tool-pair">
-            <label data-i18n-title="vivadoPartHint"><span data-i18n="vivadoPart"></span><input id="vivado-part" spellcheck="false" autocomplete="off" placeholder="xc7a35tcpg236-1"></label>
+            <label data-i18n-title="vivadoPartHint"><span data-i18n="vivadoPart"></span><input id="vivado-part" list="vivado-part-list" spellcheck="false" autocomplete="off" placeholder="xc7a35tcpg236-1"></label>
             <label data-i18n-title="sdcHint"><span data-i18n="sdcFile"></span>
               <div class="tool-path"><input id="sdc-file" spellcheck="false" autocomplete="off"><button type="button" id="pick-sdc" data-i18n="browse"></button></div>
             </label>
