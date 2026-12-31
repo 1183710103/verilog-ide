@@ -79,6 +79,7 @@ export interface BuildResult {
 }
 export interface Desktop {
   open(): Promise<Source[]>;
+  openFolder(): Promise<{ sources: Source[]; failed: string[] } | undefined>;
   takeFiles(): Promise<{ sources: Source[]; failed: string[] }>;
   onFilesAvailable(listener: () => void): void;
   save(source: Source, as: boolean): Promise<string | undefined>;

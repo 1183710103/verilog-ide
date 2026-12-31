@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { mkdirSync, mkdtempSync } = require('node:fs');
 const { mkdir, readFile, writeFile } = require('node:fs/promises');
-const { basename, resolve } = require('node:path');
+const { basename, join, resolve } = require('node:path');
 const { promisify } = require('node:util');
 const { app, BrowserWindow, ipcMain, Menu } = require('electron');
 const smokeData = resolve('.test-output');
@@ -249,7 +249,7 @@ app.whenReady().then(async () => {
   await click('show-signals');
   await checkTransition('editor-more', 'full');
   assert.equal(Menu.getApplicationMenu(), null);
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('.editor-panel .panel-header .file-actions button')].map(button => button.id)"), ['new', 'open', 'save']);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.editor-panel .panel-header .file-actions button')].map(button => button.id)"), ['new', 'open', 'open-folder', 'save']);
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.diagram-zoom > *')].map(control => control.id)"),
     ['diagram-out', 'diagram-scale', 'diagram-in', 'diagram-fit']);
   assert(await evaluate("document.querySelector('#wave-out + #wave-in + #wave-fit') !== null"));
@@ -733,7 +733,7 @@ app.whenReady().then(async () => {
   assert.notEqual(await evaluate("getComputedStyle(document.getElementById('follow')).backgroundColor"), followColor);
   await click('follow');
   assert.equal(await evaluate("document.getElementById('follow').getAttribute('aria-pressed')"), 'true');
-  assert(await evaluate("['new','open','save'].every(id => { const b=document.getElementById(id); return b.querySelector('svg') && !b.textContent.trim() && b.title === b.getAttribute('aria-label'); })"));
+  assert(await evaluate("['new','open','open-folder','save'].every(id => { const b=document.getElementById(id); return b.querySelector('svg') && !b.textContent.trim() && b.title === b.getAttribute('aria-label'); })"));
   assert(await evaluate("document.querySelector('.schematic-node.not') && document.querySelector('circle.inversion')").then(Boolean));
   assert(await checkCircles());
   const sameRow = `(() => {
@@ -2182,6 +2182,22 @@ endmodule`);
   await editCounter(4);
   await wait("document.getElementById('lint-status').classList.contains('passed') && !document.getElementById('problem-count').textContent", 'fixed warning removed');
   console.log('OK diagnostic counts, source navigation, tab switching, raw output, resize and collapse');
+  const folder = await mkdtemp(resolve('.test-output', 'open-folder-'));
+  const folderFiles = [join(folder, 'project_top.sv'), join(folder, 'rtl', 'project_unit.v')];
+  await mkdir(join(folder, 'rtl'));
+  await writeFile(folderFiles[0], 'module project_top(input logic a, output logic y); assign y = a; endmodule\n');
+  await writeFile(folderFiles[1], 'module project_unit; endmodule\n');
+  ipcMain.removeHandler('openFolder');
+  ipcMain.handle('openFolder', async () => ({
+    sources: await Promise.all(folderFiles.map(async (path, index) => ({
+      id: `folder-${index}`, name: basename(path), path, text: await readFile(path, 'utf8'),
+    }))),
+    failed: [],
+  }));
+  await click('open-folder');
+  await wait("document.querySelector('#tabs').textContent.includes('project_top.sv') && document.getElementById('source-filename').textContent === 'project_unit.v'", 'open folder adds HDL files');
+  assert.equal(await value('source-module'), 'project_unit');
+  console.log('OK open folder adds HDL files to the workspace');
   clearTimeout(timeout);
   console.log('OK Electron UI: editor, live lint, synthesis, schematic input, stepping and historical edit');
   app.exit();

@@ -3,6 +3,7 @@ import { rules } from '../src/lint-rules';
 import { diagnosticMessage } from '../src/diagnostic-message';
 import { diagnosticZh } from '../src/diagnostic-zh';
 import { moduleRanges, fileKind } from '../src/source-editor';
+import { readFolder } from '../src/folder';
 import { checkStorage, type Memory } from '../src/memory';
 import { parseWords, importWords, exportWords } from '../src/memory-file';
 import assert from 'node:assert/strict';
@@ -49,6 +50,29 @@ await test('source breadcrumbs skip comments, strings and definitions and keep u
   assert.equal(text.slice(ranges[1].start, ranges[1].end), 'module \\cpu.core ; endmodule');
   assert.equal(ranges[2].end, text.length);
   assert.deepEqual(['mod.sv', 'code.V', 'defs.svh', 'defs.vh', 'other'].map(fileKind), ['SV', 'V', 'SVH', 'VH', 'HDL']);
+});
+
+await test('readFolder recursively loads HDL sources and skips hidden or dependency directories', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'open folder '));
+  try {
+    await mkdir(join(root, 'rtl'));
+    await mkdir(join(root, 'rtl', 'sub'));
+    await mkdir(join(root, '.hidden'));
+    await mkdir(join(root, 'node_modules'));
+    await writeFile(join(root, 'top.sv'), 'module top; endmodule\n');
+    await writeFile(join(root, 'rtl', 'defs.SVH'), '`define WIDTH 8\n');
+    await writeFile(join(root, 'rtl', 'sub', 'unit.v'), 'module unit; endmodule\n');
+    await writeFile(join(root, 'readme.txt'), 'not HDL\n');
+    await writeFile(join(root, '.hidden', 'ignored.v'), 'module ignored; endmodule\n');
+    await writeFile(join(root, 'node_modules', 'ignored.v'), 'module ignored; endmodule\n');
+    const { sources, failed } = await readFolder(root);
+    assert.deepEqual(failed, []);
+    assert.deepEqual(sources.map(source => source.name), ['defs.SVH', 'unit.v', 'top.sv']);
+    assert.equal(sources[0].text, '`define WIDTH 8\n');
+    assert(sources.every(source => source.id && source.path && source.path.startsWith(root)));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 for (const prefix of ['', '中文 ']) await test(`memory files resolve beside each source, including duplicate names (${prefix || 'ASCII'})`, async () => {

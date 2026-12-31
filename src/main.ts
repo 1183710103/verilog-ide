@@ -1,27 +1,23 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol } from 'electron';
-import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
-import { basename, extname, join, resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hdlJob } from './backend';
+import { hdlExtensions, isHdlFile, readFolder, readSource } from './folder';
 import type { Desktop, Source } from './protocol';
 
-const filters = [{ name: 'HDL', extensions: ['v', 'sv', 'vh', 'svh'] }];
+const filters = [{ name: 'HDL', extensions: hdlExtensions }];
 protocol.registerSchemesAsPrivileged([{ scheme: 'verilog-ide', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
 const pendingFiles: string[] = [];
 let mainWindow: BrowserWindow | undefined;
 function queueFiles(args: string[], directory: string) {
   for (const arg of args) {
-    if (!arg.startsWith('-') && filters[0].extensions.includes(extname(arg).slice(1).toLowerCase())) {
+    if (!arg.startsWith('-') && isHdlFile(arg)) {
       pendingFiles.push(resolve(directory, arg));
     }
   }
   if (pendingFiles.length) mainWindow?.webContents.send('files-available');
-}
-
-async function readSource(path: string): Promise<Source> {
-  return { id: randomUUID(), name: basename(path), path, text: await readFile(path, 'utf8') };
 }
 
 function message<K extends Exclude<keyof Desktop, 'onFilesAvailable'>>(name: K, handler: Desktop[K]) {
@@ -90,6 +86,10 @@ function openWorkbench() {
   message('open', async () => {
     const { filePaths } = await dialog.showOpenDialog(window, { properties: ['openFile', 'multiSelections'], filters });
     return Promise.all(filePaths.map(readSource));
+  });
+  message('openFolder', async () => {
+    const [path] = (await dialog.showOpenDialog(window, { properties: ['openDirectory'] })).filePaths;
+    return path ? readFolder(path) : undefined;
   });
   message('takeFiles', async () => {
     const paths = [...new Set(pendingFiles.splice(0))];

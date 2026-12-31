@@ -1218,6 +1218,15 @@ function openSources(sources: Source[]) {
 on('open', 'click', () => {
   void window.desktop.open().then(openSources).catch(error => status(errorMessage(error), true));
 });
+on('open-folder', 'click', () => {
+  void window.desktop.openFolder().then(result => {
+    if (!result) return;
+    openSources(result.sources);
+    if (result.sources.length) workspace.revealEditor();
+    if (result.failed.length) status(message('openFilesFailed', { paths: result.failed.join(', ') }), true);
+    else if (!result.sources.length) status(message('folderEmpty'));
+  }).catch(error => status(errorMessage(error), true));
+});
 on('save', 'click', () => { void save(); });
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { void save(); });
 editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyS, () => { void save(true); });

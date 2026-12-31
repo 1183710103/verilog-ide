@@ -4,6 +4,8 @@ const messages = {
   sourceFiles: ["源码文件", "Source files"],
   new: ["新建", "New"],
   open: ["打开", "Open"],
+  openFolder: ["打开文件夹", "Open folder"],
+  folderEmpty: ["文件夹中没有 HDL 文件", "No HDL files in this folder"],
   openFilesFailed: ["无法打开 HDL 文件：{paths}", "Could not open HDL files: {paths}"],
   save: ["保存", "Save"],
   synthesize: ["综合", "Synthesize"],
