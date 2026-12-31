@@ -102,6 +102,9 @@ await test('Vivado primitives convert to blackbox stubs and imported netlists di
   assert.equal(debugCommandBody(session, { type: 'step' }), 'step');
   assert.equal(debugCommandBody(session, { type: 'restart' }), 'restart');
   assert.equal(debugCommandBody(session, { type: 'getValue', path: '/tb/dut/q' }), 'get_value {/tb/dut/q}');
+  assert.match(debugCommandBody(session, { type: 'getValues', paths: ['/tb/clk', '/tb/q'] }), /get_value/);
+  assert.match(debugCommandBody(session, { type: 'getValues', paths: ['/tb/clk', '/tb/q'] }), /join \$__vals "\|"/);
+  assert.equal(debugCommandBody(session, { type: 'listSignals' }), 'join [get_objects -r *] "|"');
 });
 
 await test('netlist export returns Verilog and JSON and synthesis abort is reported as cancelled', async () => {

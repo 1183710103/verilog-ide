@@ -69,6 +69,11 @@ export function debugCommandBody(session: Pick<DebugSession, 'breakpoints' | 're
     case 'restart': return 'restart';
     case 'time': return 'if {[llength [info commands current_time]]} { current_time } elseif {[llength [info commands now]]} { now } else { set t "" }';
     case 'getValue': return `get_value ${tclWord(command.path)}`;
+    case 'getValues': {
+      const words = command.paths.map(path => tclWord(path)).join(' ');
+      return `set __vals {}; foreach __p [list ${words}] { lappend __vals [get_value $__p] }; join $__vals "|"`;
+    }
+    case 'listSignals': return 'join [get_objects -r *] "|"';
   }
 }
 

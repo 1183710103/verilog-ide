@@ -390,9 +390,21 @@
           <button type="button" id="debug-stop" disabled data-i18n="debugStop"></button>
           <span class="debug-time"><span data-i18n="debugTime"></span><output id="debug-time">—</output></span>
         </div>
+        <div class="debug-watch-head">
+          <span data-i18n="debugWatchedSignals"></span>
+          <button type="button" id="debug-read-value" disabled data-i18n="debugRefreshValues"></button>
+        </div>
         <div class="debug-signal-row">
-          <input id="debug-signal-path" spellcheck="false" data-i18n-placeholder="debugSignalPath">
-          <button type="button" id="debug-read-value" disabled data-i18n="debugReadValue"></button>
+          <input id="debug-signal-path" list="debug-signal-list" spellcheck="false" data-i18n-placeholder="debugSignalPath">
+          <datalist id="debug-signal-list"></datalist>
+          <button type="button" id="debug-add-watch" disabled data-i18n="debugAddWatch"></button>
+        </div>
+        <div class="debug-watch-table-wrap">
+          <table class="debug-watch-table">
+            <thead><tr><th data-i18n="signalColumn"></th><th data-i18n="value"></th><th></th></tr></thead>
+            <tbody id="debug-watch-values"></tbody>
+          </table>
+          <p id="debug-no-watched" data-i18n="debugNoWatched"></p>
         </div>
         <pre id="debug-output" class="job-output" tabindex="0"></pre>
       </div>

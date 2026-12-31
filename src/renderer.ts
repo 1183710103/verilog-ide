@@ -2250,7 +2250,10 @@ async function openNetlistFile() {
 const debugDialog = dialog('debug-dialog');
 let debugSession: string | undefined;
 let debugBreakpoints: { file: string; line: number; condition?: string }[] = [];
+let debugWatch: string[] = [];
 let debugBusy = false;
+let debugRunning = false;
+let debugLoopActive = false;
 
 function renderDebugBreakpoints() {
   const host = el('debug-bps');
@@ -2269,11 +2272,44 @@ function renderDebugBreakpoints() {
     return item;
   }));
 }
+function renderDebugWatch() {
+  const host = el('debug-watch-values');
+  host.replaceChildren(...debugWatch.map((path, index) => {
+    const row = document.createElement('tr');
+    const name = document.createElement('td');
+    name.textContent = path;
+    const value = document.createElement('td');
+    value.textContent = '—';
+    value.dataset.path = path;
+    const remove = document.createElement('td');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '×';
+    button.title = t('close');
+    button.setAttribute('aria-label', t('close'));
+    button.onclick = () => { debugWatch.splice(index, 1); renderDebugWatch(); };
+    remove.append(button);
+    row.append(name, value, remove);
+    return row;
+  }));
+}
+function updateDebugWatchValues(values?: string[]) {
+  if (!values) return;
+  for (const cell of el('debug-watch-values').querySelectorAll<HTMLElement>('[data-path]')) {
+    const index = debugWatch.indexOf(cell.dataset.path!);
+    if (index >= 0 && values[index] !== undefined) cell.textContent = values[index] || '—';
+  }
+}
 function setDebugControls() {
   const active = !!debugSession;
   button('debug-start').disabled = active || debugBusy;
   button('debug-close').disabled = debugBusy;
-  for (const id of ['debug-run', 'debug-step', 'debug-restart', 'debug-stop', 'debug-read-value']) button(id).disabled = !active || debugBusy;
+  button('debug-run').disabled = !active || debugBusy || (debugLoopActive && !debugRunning);
+  button('debug-run').textContent = t(debugRunning ? 'pause' : 'debugRun');
+  for (const id of ['debug-step', 'debug-restart']) button(id).disabled = !active || debugBusy || debugRunning;
+  button('debug-stop').disabled = !active || debugBusy;
+  button('debug-read-value').disabled = !active || debugBusy || debugRunning || !debugWatch.length;
+  button('debug-add-watch').disabled = debugBusy;
 }
 function appendDebugOutput(text: string) {
   if (!text) return;
@@ -2292,6 +2328,21 @@ async function refreshDebugTime() {
   const response = await runDebugCommand({ type: 'time' });
   if (response) el('debug-time').textContent = response.value?.trim() || '—';
 }
+async function refreshDebugValues() {
+  if (!debugSession || !debugWatch.length) return;
+  const response = await runDebugCommand({ type: 'getValues', paths: [...debugWatch] });
+  if (response?.ok && response.value !== undefined) updateDebugWatchValues(response.value.split('|'));
+}
+async function loadDebugSignalList() {
+  const response = await runDebugCommand({ type: 'listSignals' });
+  const options = response?.ok && response.value ? response.value.split('|').map(item => item.trim()).filter(Boolean).slice(0, 2000) : [];
+  el('debug-signal-list').replaceChildren(...options.map(path => {
+    const option = document.createElement('option');
+    option.value = path;
+    return option;
+  }));
+  if (options.length) status(message('debugSignalsLoaded', { count: options.length }));
+}
 async function syncDebugBreakpoints() {
   if (!debugSession) return;
   await runDebugCommand({ type: 'clearBreakpoints' });
@@ -2305,10 +2356,14 @@ function openDebugDialog() {
   input('debug-bp-line').value = String(editor.getPosition()?.lineNumber ?? 1);
   input('debug-bp-condition').value = '';
   input('debug-signal-path').value = '';
+  input('debug-run-time').value = input('debug-run-time').value || '10ns';
   el('debug-time').textContent = '—';
   el('debug-output').textContent = '';
   debugBreakpoints = [];
+  debugWatch = [];
+  debugRunning = false;
   renderDebugBreakpoints();
+  renderDebugWatch();
   setDebugControls();
   debugDialog.showModal();
   input('debug-top').focus();
@@ -2330,6 +2385,19 @@ button('debug-bp-clear').onclick = () => {
   debugBreakpoints = [];
   renderDebugBreakpoints();
   void syncDebugBreakpoints();
+};
+button('debug-read-value').onclick = () => { void refreshDebugValues(); };
+button('debug-add-watch').onclick = async () => {
+  const path = input('debug-signal-path').value.trim();
+  if (!path || debugWatch.includes(path)) { input('debug-signal-path').focus(); return; }
+  debugWatch.push(path);
+  input('debug-signal-path').value = '';
+  renderDebugWatch();
+  setDebugControls();
+  await refreshDebugValues();
+};
+input('debug-signal-path').onkeydown = event => {
+  if (event.key === 'Enter') { event.preventDefault(); button('debug-add-watch').click(); }
 };
 button('debug-start').onclick = async () => {
   if (debugSession || debugBusy) return;
@@ -2353,7 +2421,9 @@ button('debug-start').onclick = async () => {
     for (const bp of debugBreakpoints) {
       await runDebugCommand({ type: 'addBreakpoint', file: bp.file, line: bp.line, condition: bp.condition });
     }
+    await loadDebugSignalList();
     await refreshDebugTime();
+    await refreshDebugValues();
     status(message('debugStarted'));
   } catch (error) {
     el('debug-output').textContent = translate(errorMessage(error));
@@ -2364,41 +2434,48 @@ button('debug-start').onclick = async () => {
 };
 button('debug-run').onclick = async () => {
   if (!debugSession || debugBusy) return;
-  debugBusy = true; setDebugControls();
+  if (debugRunning) { debugRunning = false; setDebugControls(); return; }
+  debugRunning = true; debugLoopActive = true; setDebugControls();
   status(message('debugRunning'));
   try {
-    await runDebugCommand({ type: 'run', time: input('debug-run-time').value.trim() || undefined });
-    await refreshDebugTime();
-  } finally { debugBusy = false; setDebugControls(); }
+    while (debugSession && debugRunning) {
+      const slice = input('debug-run-time').value.trim() || '10ns';
+      const response = await runDebugCommand({ type: 'run', time: slice, all: false });
+      await refreshDebugTime();
+      await refreshDebugValues();
+      if (!response) break;
+      const text = (response.log + ' ' + (response.error ?? '')).toLowerCase();
+      if (/breakpoint|break.*hit|hit.*break/.test(text)) { status(message('debugBreakpointHit')); break; }
+      if (/simulation.*(?:finish|complete)|finished|end of simulation/.test(text)) { status(message('debugFinished')); break; }
+      if (!response.ok) break;
+    }
+  } finally {
+    debugRunning = false;
+    debugLoopActive = false;
+    setDebugControls();
+  }
 };
 button('debug-step').onclick = async () => {
-  if (!debugSession || debugBusy) return;
+  if (!debugSession || debugBusy || debugRunning) return;
   debugBusy = true; setDebugControls();
   try {
     await runDebugCommand({ type: 'step' });
     await refreshDebugTime();
+    await refreshDebugValues();
   } finally { debugBusy = false; setDebugControls(); }
 };
 button('debug-restart').onclick = async () => {
-  if (!debugSession || debugBusy) return;
+  if (!debugSession || debugBusy || debugRunning) return;
   debugBusy = true; setDebugControls();
   try {
     await runDebugCommand({ type: 'restart' });
     await refreshDebugTime();
-  } finally { debugBusy = false; setDebugControls(); }
-};
-button('debug-read-value').onclick = async () => {
-  if (!debugSession || debugBusy) return;
-  const path = input('debug-signal-path').value.trim();
-  if (!path) { input('debug-signal-path').focus(); return; }
-  debugBusy = true; setDebugControls();
-  try {
-    const response = await runDebugCommand({ type: 'getValue', path });
-    if (response?.ok) appendDebugOutput(`${path} = ${response.value ?? ''}`);
+    await refreshDebugValues();
   } finally { debugBusy = false; setDebugControls(); }
 };
 button('debug-stop').onclick = async () => {
   if (!debugSession) return;
+  debugRunning = false; debugLoopActive = false;
   const id = debugSession;
   debugSession = undefined;
   try { await window.desktop.vivadoDebugStop(id); } catch { /* Session may have exited. */ }
@@ -2409,6 +2486,7 @@ button('debug-stop').onclick = async () => {
 };
 button('debug-close').onclick = () => debugDialog.close();
 debugDialog.addEventListener('close', () => {
+  debugRunning = false; debugLoopActive = false;
   if (debugSession) button('debug-stop').click();
 });
 button('vivado-save-netlist').onclick = async () => {

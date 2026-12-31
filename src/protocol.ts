@@ -100,7 +100,9 @@ export type VivadoDebugCommand =
   | { type: 'step' }
   | { type: 'restart' }
   | { type: 'time' }
-  | { type: 'getValue'; path: string };
+  | { type: 'getValue'; path: string }
+  | { type: 'getValues'; paths: string[] }
+  | { type: 'listSignals' };
 
 export interface VivadoDebugResponse {
   ok: boolean;
