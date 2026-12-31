@@ -52,6 +52,8 @@ export interface TestbenchResult {
   log: string;
   logMessage?: Message;
   command?: string;
+  vcd?: string;
+  vcdFileName?: string;
 }
 
 export interface VivadoOptions {
@@ -225,4 +227,5 @@ export interface Desktop {
   vivadoDebugCommand(sessionId: string, command: VivadoDebugCommand): Promise<VivadoDebugResponse>;
   vivadoDebugStop(sessionId: string): Promise<void>;
   validateTools(options: ExternalTools, jobId?: string): Promise<ToolCheckResult>;
+  readText(path: string): Promise<string>;
 }

@@ -213,6 +213,7 @@ function openWorkbench() {
   message('vivadoDebugCommand', (sessionId, command) => vivadoDebugCommand(sessionId, command));
   message('vivadoDebugStop', sessionId => stopVivadoDebug(sessionId));
   message('validateTools', (options, jobId) => runCancellable(jobId, signal => validateToolsJob(options, join(process.resourcesPath, 'toolchain'), signal)));
+  message('readText', path => readFile(path, 'utf8'));
   message('pickFile', async extensions => {
     const chosen = await dialog.showOpenDialog(window, {
       properties: ['openFile'],

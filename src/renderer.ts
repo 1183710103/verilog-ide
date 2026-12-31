@@ -7,7 +7,7 @@ import './style.css';
 import { errorMessage, getLocale, isEnglish, localeStorageKey, message, setLocale, startupLocale, t, translate } from './i18n';
 import type { Message, MessageKey } from './i18n';
 import { compile, formatValue, parseValue, radixShort } from './design';
-import type { Design, Part, Radix, Signal, Vector } from './design';
+import type { Design, Logic, Part, Radix, Signal, Vector } from './design';
 import type { BuildOptions, Desktop, Diagnostic, OpenResult, ProjectConfig, Source, VivadoResult } from './protocol';
 import { Schematic } from './schematic';
 import { bindPaletteEditor } from './palette-editor';
@@ -18,6 +18,7 @@ import type { Duration } from './simulation';
 import { Waveform } from './wave';
 import { bindModulePath, createTab, fileKind, moduleRanges } from './source-editor';
 import { formatVerilog } from './formatter';
+import { parseVcd } from './vcd';
 import { extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
 import { quickFixesFor } from './quick-fixes';
 import { bindSynthesisSettings } from './synthesis-settings';
@@ -376,6 +377,8 @@ let synthesisBusy = false;
 let synthesisQueued = false;
 let logMode: 'lint' | 'synth' = 'lint';
 let design: Design | undefined;
+let externalSimulation = false;
+let externalFrame: Frame | undefined;
 const signalsById = new Map<string, Signal>();
 let scopes: string[] = [];
 let watched = new Set<string>();
@@ -841,6 +844,8 @@ async function synthesize(images?: BuildOptions['images']) {
     const nextDesign = compile(result.netlist, result.top, result.sourceNetlist);
     const sameTop = nextDesign.root === design?.root && !simulationError;
     stop();
+    externalSimulation = false;
+    externalFrame = undefined;
     design = nextDesign;
     resetSignalTree(nextDesign);
     if (images) cursor = viewStart = 0;
@@ -1257,7 +1262,7 @@ function bindWorker() {
 }
 
 function request(mutation?: Request['mutation']) {
-  if (!design) return;
+  if (!design || externalSimulation) return;
   const data: Request = { version: ++version, mutation, view: {
     cursor, start: viewStart, end: viewEnd(), watched: watchedSignals().map(({ id, bits }) => ({ id, bits })),
   } };
@@ -1302,7 +1307,7 @@ function setView(start: number, span: number) {
   viewSpan = Math.max(1, Math.min(end, Math.round(span)));
   viewStart = Math.max(0, Math.min(end - viewSpan, Math.round(start)));
   updateNavigation();
-  frame = frame && { ...frame, waves: {} };
+  frame = frame && { ...frame, waves: externalSimulation ? frame.waves : {} };
   draw();
   request();
 }
@@ -1347,6 +1352,12 @@ function focusCursor() {
 function seek(time: number) {
   cursor = Math.max(0, Math.min(end, time));
   focusCursor();
+  if (externalSimulation && design && externalFrame) {
+    frame = { ...externalFrame, cursor, values: sampleExternalValues(design, externalFrame, cursor) };
+    updateSignalValues();
+    draw();
+    return;
+  }
   request();
 }
 function stop() {
@@ -2030,6 +2041,87 @@ searchInput.onkeydown = event => {
   buttons[next].focus();
 };
 
+function sampleExternalValues(target: Design, frameData: Frame, time: number) {
+  const values: Vector = [];
+  for (const signal of target.signals) {
+    if (!signal.bits) continue;
+    const change = frameData.waves[signal.id]?.findLast(item => item.time <= time);
+    const vector = change?.value ?? Array<Logic>(signal.bits.length).fill('x');
+    signal.bits.forEach((bit, index) => { if (typeof bit === 'number') values[bit] = vector[index] ?? 'x'; });
+  }
+  return values;
+}
+
+function displayVcd(text: string, fileName: string) {
+  const data = parseVcd(text);
+  if (!data.signals.length) { status(message('vcdEmpty'), true); return; }
+  const signals: Signal[] = [];
+  const waves: Frame['waves'] = {};
+  let bitCount = 0;
+  data.signals.forEach((item, index) => {
+    const bits = Array.from({ length: item.width }, (_, bit) => bitCount + bit);
+    bitCount += item.width;
+    const id = JSON.stringify(['vcd', String(index), item.name]);
+    signals.push({
+      id, name: item.name, bits, width: item.width,
+      clock: /(?:^|[._])(clk|clock)(?:$|[._0-9])/i.test(item.name),
+      editable: false, signed: false,
+    });
+    waves[id] = item.changes.map(change => ({ time: change.time, value: change.value }));
+  });
+  const scopeId = JSON.stringify(['vcd-root']);
+  const nextDesign: Design = {
+    root: scopeId,
+    scopes: [{ id: scopeId, label: fileName, parts: [], signalIds: signals.map(signal => signal.id) }],
+    signals, cells: [], constants: [], initial: new Map(), bitCount,
+  };
+  const endTime = Math.max(1, data.endTime);
+  const external: Frame = { version: -1, computed: endTime, cursor: 0, values: [], waves };
+  external.values = sampleExternalValues(nextDesign, external, 0);
+  stop();
+  externalSimulation = true;
+  externalFrame = external;
+  design = nextDesign;
+  resetSignalTree(nextDesign);
+  memory.load([], undefined);
+  probes.clear(); displayRadices.clear(); cellDelays.clear(); clockOverrides.clear();
+  const depths = signals.map(signal => signal.name.split('.').length);
+  const minDepth = Math.min(...depths);
+  let preferred = signals.filter((_, index) => depths[index] <= minDepth + 1);
+  if (preferred.length < Math.min(4, signals.length)) preferred = signals.filter((_, index) => depths[index] <= minDepth + 2);
+  watched = new Set(preferred.slice(0, 24).map(signal => signal.id));
+  if (!watched.size) watched = new Set(signals.slice(0, 16).map(signal => signal.id));
+  scopes = [scopeId];
+  stepPs = Math.max(1, data.timescalePs);
+  end = endTime;
+  viewStart = 0; viewSpan = end; cursor = 0; period = Math.max(2, Math.min(end, period));
+  input('step-size').value = String(stepPs);
+  input('period').value = String(Math.round(period * stepPs / 1000 * 1000) / 1000);
+  input('end').value = String(Math.round(end * stepPs / 1000 * 1000) / 1000);
+  frame = external;
+  pendingFrame = undefined;
+  version++;
+  chipType = ''; simulationError = '';
+  buildRevision = revision;
+  builtMode = 'gate';
+  setModeTab('gate');
+  renderSynthesisStatus();
+  renderInspector();
+  showScope();
+  updateNavigation();
+  draw();
+  workspace.showSplit();
+  status(message('vcdLoaded', { name: fileName }));
+}
+
+async function openVcdFile() {
+  const path = await window.desktop.pickFile(['vcd']);
+  if (!path) return;
+  try {
+    displayVcd(await window.desktop.readText(path), path.split(/[\\/]/).at(-1) ?? 'wave.vcd');
+  } catch { status(message('vcdReadFailed'), true); }
+}
+
 async function displayNetlistText(text: string, top: string | undefined, fileName: string | undefined) {
   if (!text.trim()) { status(message('emptyNetlist'), true); return; }
   const jobId = crypto.randomUUID();
@@ -2044,6 +2136,8 @@ async function displayNetlistText(text: string, top: string | undefined, fileNam
     }
     const nextDesign = compile(result.netlist, result.top, result.sourceNetlist);
     stop();
+    externalSimulation = false;
+    externalFrame = undefined;
     design = nextDesign;
     resetSignalTree(nextDesign);
     memory.load(nextDesign.memories ?? [], undefined);
@@ -2162,7 +2256,10 @@ async function runTestbench() {
     el('tb-output').textContent = prefix + result.log;
     const cancelled = result.logMessage && typeof result.logMessage !== 'string' && result.logMessage.key === 'jobCancelled';
     if (cancelled) status(message('jobCancelled'));
-    else status(result.ok ? message('testbenchDone') : message('testbenchFailed'), !result.ok);
+    else if (result.ok && result.vcd) {
+      tbDialog.close();
+      displayVcd(result.vcd, result.vcdFileName ?? `${top}.vcd`);
+    } else status(result.ok ? message('testbenchDone') : message('testbenchFailed'), !result.ok);
   } catch (error) {
     el('tb-output').textContent = translate(errorMessage(error));
     status(errorMessage(error), true);
@@ -2508,6 +2605,7 @@ for (const item of document.querySelectorAll<HTMLButtonElement>('#file-menu [dat
       case 'testbench': openTestbenchDialog(); break;
       case 'vivado': openVivadoDialog(); break;
       case 'open-netlist': void openNetlistFile(); break;
+      case 'open-vcd': void openVcdFile(); break;
       case 'debug': openDebugDialog(); break;
       case 'export-verilog': void exportNetlist('verilog'); break;
       case 'export-json': void exportNetlist('json'); break;

@@ -9,6 +9,7 @@ import { extractVerilogSymbols, isInsideCommentOrString, verilogKeywords, verilo
 import { quickFixesFor } from '../src/quick-fixes';
 import { parseSdcClockPeriod, parseTiming, parseUtilization, summarizeVivado } from '../src/vivado-report';
 import { detectNetlistTop, xilinxStubVerilog } from '../src/netlist-import';
+import { parseVcd } from '../src/vcd';
 import { debugCommandBody, startVivadoDebug, stopVivadoDebug, vivadoDebugCommand } from '../src/vivado-debug';
 import { chmod } from 'node:fs/promises';
 import { checkStorage, type Memory } from '../src/memory';
@@ -57,6 +58,41 @@ await test('source breadcrumbs skip comments, strings and definitions and keep u
   assert.equal(text.slice(ranges[1].start, ranges[1].end), 'module \\cpu.core ; endmodule');
   assert.equal(ranges[2].end, text.length);
   assert.deepEqual(['mod.sv', 'code.V', 'defs.svh', 'defs.vh', 'other'].map(fileKind), ['SV', 'V', 'SVH', 'VH', 'HDL']);
+});
+
+await test('VCD parser handles timescale, hierarchy, dumpvars, vectors and scalar changes', () => {
+  const vcd = [
+    '$timescale 1ns $end',
+    '$scope module tb $end',
+    '$var wire 1 ! clk $end',
+    '$var wire 4 " count [3:0] $end',
+    '$upscope $end',
+    '$enddefinitions $end',
+    '$dumpvars',
+    '0!',
+    'b0000 "',
+    '$end',
+    '#5',
+    '1!',
+    '#10',
+    '0!',
+    'b1010 "',
+    '#15',
+    '1!',
+    'b1x0z "',
+  ].join('\n');
+  const parsed = parseVcd(vcd);
+  assert.equal(parsed.timescalePs, 1000);
+  assert.equal(parsed.endTime, 15);
+  assert.deepEqual(parsed.signals.map(signal => signal.name), ['tb.clk', 'tb.count']);
+  const clock = parsed.signals[0];
+  assert.deepEqual(clock.changes.map(change => [change.time, change.value.join('')]), [[0, '0'], [5, '1'], [10, '0'], [15, '1']]);
+  const count = parsed.signals[1];
+  assert.deepEqual(count.changes[1], { time: 10, value: ['0', '1', '0', '1'] });
+  assert.deepEqual(count.changes[2].value, ['z', '0', 'x', '1']);
+  const empty = parseVcd('$timescale 100ps $end\n$scope module top $end\n$var wire 1 a sig $end\n$upscope $end\n$enddefinitions $end\n');
+  assert.equal(empty.timescalePs, 100);
+  assert.equal(empty.signals[0].changes[0].value[0], 'x');
 });
 
 await test('Vivado primitives convert to blackbox stubs and imported netlists display and simulate', async () => {

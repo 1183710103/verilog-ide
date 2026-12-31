@@ -334,8 +334,37 @@ export async function testbenchJob(sources: Source[], options: TestbenchOptions,
   try {
     if (!options.top || !/^[\w$]+$/.test(options.top)) return { ok: false, log: '', logMessage: message('invalidTop') };
     workspace = await mkdtemp(join(tmpdir(), 'verilog-ide-tb-'));
-    const { inputs, sourceDirs } = await writeExternalSources(workspace, sources);
+    const { inputs, sourceDirs, relativeByPath } = await writeExternalSources(workspace, sources);
     if (!inputs.length) return { ok: false, log: '', logMessage: message('noInputs') };
+    // Make external simulations produce a VCD waveform for the built-in viewer
+    // without requiring the user to edit the testbench.
+    let vcdFile = '__ide_wave.vcd';
+    const topSource = sources.find(source => new RegExp(`\\bmodule\\s+${options.top}\\b`).test(source.text));
+    if (topSource) {
+      const relative = topSource.path ? relativeByPath.get(topSource.path) : relativeByPath.get(topSource.name);
+      if (relative) {
+        const topPath = join(workspace, relative);
+        let text = await readFile(topPath, 'utf8');
+        const existing = /\$dumpfile\s*\(\s*"([^"]+)"\s*\)/.exec(text);
+        if (existing) vcdFile = existing[1];
+        else {
+          const moduleStart = new RegExp(`\\bmodule\\s+${options.top}\\b`).exec(text)?.index ?? -1;
+          const end = moduleStart >= 0 ? text.indexOf('endmodule', moduleStart) : -1;
+          if (end >= 0) {
+            text = text.slice(0, end) +
+              `\n  initial begin\n    $dumpfile("${vcdFile}");\n    $dumpvars(0, ${options.top});\n  end\n` +
+              text.slice(end);
+            await writeFile(topPath, text, 'utf8');
+          }
+        }
+      }
+    }
+    const readWave = async () => {
+      try {
+        const path = isAbsolute(vcdFile) ? vcdFile : join(workspace!, vcdFile);
+        return { vcd: await readFile(path, 'utf8'), vcdFileName: basename(vcdFile) };
+      } catch { return {}; }
+    };
     const includes = [...new Set([...options.includes, ...sourceDirs])];
     const environment = environmentFor(options.backend === 'vivado' ? options.tools.vivadoBin : options.tools.iverilogBin);
     const plusargs = options.plusargs.map(arg => arg.startsWith('+') ? arg : '+' + arg);
@@ -361,7 +390,8 @@ export async function testbenchJob(sources: Source[], options: TestbenchOptions,
       toolName = 'xsim';
       const sim = await run(xsim, simArgs, workspace, environment, { signal, timeout: options.timeoutMs });
       commands.push(`[xsim] ${xsim} ${simArgs.join(' ')}`);
-      return { ok: sim.code === 0, log: commands.join('\n') + '\n' + compile.log + '\n' + elab.log + '\n' + sim.log, command: commands.join('\n') };
+      const wave = sim.code === 0 ? await readWave() : {};
+      return { ok: sim.code === 0, log: commands.join('\n') + '\n' + compile.log + '\n' + elab.log + '\n' + sim.log, command: commands.join('\n'), ...wave };
     }
     const iverilog = configuredTool(options.tools.iverilogBin, 'iverilog');
     const vvp = configuredTool(options.tools.iverilogBin, 'vvp');
@@ -378,7 +408,8 @@ export async function testbenchJob(sources: Source[], options: TestbenchOptions,
     toolName = 'vvp';
     const sim = await run(vvp, simArgs, workspace, environment, { signal, timeout: options.timeoutMs });
     const simCommand = `[vvp] ${vvp} ${simArgs.join(' ')}`;
-    return { ok: sim.code === 0, log: compileCommand + '\n' + compile.log + '\n' + simCommand + '\n' + sim.log, command: compileCommand + '\n' + simCommand };
+    const wave = sim.code === 0 ? await readWave() : {};
+    return { ok: sim.code === 0, log: compileCommand + '\n' + compile.log + '\n' + simCommand + '\n' + sim.log, command: compileCommand + '\n' + simCommand, ...wave };
   } catch (error) {
     return toolFailure(error, toolName);
   } finally {

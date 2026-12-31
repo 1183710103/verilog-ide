@@ -48,7 +48,8 @@ Configure local tool directories under **Synthesis & lint settings** → **Paths
 
 From the **File** menu:
 
-- **Run testbench simulation...**: choose Icarus Verilog or Vivado xsim, enter the testbench top, plusargs and timeout. The job can be cancelled. Output includes compile commands, run commands and `$display` output.
+- **Run testbench simulation...**: choose Icarus Verilog or Vivado xsim, enter the testbench top, plusargs and timeout. The job can be cancelled. On success the dialog closes automatically and the workbench enters split view with the testbench VCD waveform in the built-in waveform viewer (drag/zoom the time window, click the timeline and inspect signal values). If the testbench has no `$dumpfile`/`$dumpvars`, they are added only to a temporary workspace copy without modifying source files; an existing `$dumpfile` name is used when present. If no VCD is produced, the text output log remains available.
+- **Open VCD waveform...**: open an existing `.vcd` file directly in the built-in waveform viewer.
 - **Vivado synthesis and timing report...**: runs synthesis, place and route, displays utilization (LUTs, registers, BRAM, DSP) and timing summary (WNS, TNS, WHS, THS, Fmax estimated from the SDC clock period), and can save the Vivado netlist.
 - **Export netlist (Verilog) / (JSON)**: reruns synthesis with the current settings and saves the gate-level netlist.
 - While synthesis is running, the title-bar **Synthesize** button becomes **Cancel** and aborts the Yosys job; Icarus, xsim and Vivado jobs can also be cancelled.
