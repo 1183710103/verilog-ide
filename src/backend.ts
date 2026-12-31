@@ -438,14 +438,12 @@ export async function vivadoJob(sources: Source[], options: VivadoOptions, signa
     const { inputs, sourceDirs } = await writeExternalSources(workspace, sources);
     if (!inputs.length) return { ok: false, log: '', logMessage: message('noInputs') };
     const includes = [...new Set([...options.includes, ...sourceDirs])];
-    const flags: string[] = [];
-    if (options.standard !== '1364-2005') flags.push('-sv');
-    for (const define of options.defines) flags.push('-define', tclWord(define));
-    if (includes.length) flags.push('-include_dirs', '[list ' + includes.map(tclWord).join(' ') + ']');
     const files = '[list ' + inputs.map(tclWord).join(' ') + ']';
     const script = [
       'set_param general.maxThreads 4',
-      `read_verilog ${flags.join(' ')} ${files}`,
+      ...(includes.length ? [`set_property include_dirs [list ${includes.map(tclWord).join(' ')}] [current_fileset]`] : []),
+      ...(options.defines.length ? [`set_property verilog_define [list ${options.defines.map(tclWord).join(' ')}] [current_fileset]`] : []),
+      `read_verilog ${options.standard === '1364-2005' ? '' : '-sv '}${files}`,
       ...(sdcText ? [`read_xdc ${tclWord(options.sdc!.trim())}`] : []),
       `synth_design -top ${tclWord(options.top)} -part ${tclWord(part)}`,
       'opt_design',
