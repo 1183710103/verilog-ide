@@ -131,6 +131,8 @@ const messages = {
   debugCommandFailed: ["调试命令执行失败", "Debug command failed"],
   debugRunning: ["正在运行仿真…", "Running simulation..."],
   debugTab: ["调试", "Debug"],
+  testbenchModules: ["测试平台模块", "Testbench modules"],
+  designModules: ["设计模块", "Design modules"],
   debugTimeShort: ["时间", "Time"],
   debugRunTimeShort: ["运行步长", "Run slice"],
   debugNoBreakpoints: ["暂无断点", "No breakpoints"],

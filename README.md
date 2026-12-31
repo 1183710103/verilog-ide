@@ -55,7 +55,7 @@
 - **Icarus Verilog bin 目录**：包含 `iverilog` / `vvp`（Windows 为 `iverilog.exe` / `vvp.exe`）。用于行为级 SystemVerilog testbench 仿真。留空时从系统 `PATH` 查找。
 - **Vivado bin 目录**：包含 `vivado`、`xvlog`、`xelab`、`xsim`（Windows 为 `.bat`）。用于行为级 xsim 仿真以及 Vivado 综合、实现、资源利用率和时序报告。留空时从系统 `PATH` 查找。
 - **Vivado 器件型号**：例如 `xc7a35tcpg236-1`。
-- **外部仿真顶层（测试平台）**：Icarus / Vivado 行为仿真使用的测试平台顶层模块；留空时自动识别：根据模块例化关系找出未被其它模块例化的根模块，设计顶层排除 testbench 后选择真正的 RTL 顶层，测试平台顶层优先选择名称含 `tb`/`testbench`、包含 `$finish`/`$dumpvars`/`$display` 或例化设计顶层的根模块。综合设置的顶层模块留空时也使用自动识别结果（占位提示会显示识别到的模块名）。内置仿真器不使用此字段，并会自动排除 testbench 文件参与综合和检查。
+- **外部仿真顶层（测试平台）**：Icarus / Vivado 行为仿真使用的测试平台顶层模块；留空时自动识别：根据模块例化关系找出未被其它模块例化的根模块，设计顶层排除 testbench 后选择真正的 RTL 顶层，测试平台顶层优先选择名称含 `tb`/`testbench`、包含 `$finish`/`$dumpvars`/`$display` 或例化设计顶层的根模块。右侧「调试」面板和「运行测试平台仿真」对话框中的顶层是下拉框，按「测试平台模块 / 设计模块」分组列出所有已打开模块并自动选中识别到的顶层，也可以手动改成其他模块。综合设置的顶层模块留空时也使用自动识别结果（占位提示会显示识别到的模块名）。内置仿真器不使用此字段，并会自动排除 testbench 文件参与综合和检查。
 - **SDC 约束文件**：供 Vivado 综合与实现使用；留空时流程仍可运行，但时序报告为无约束结果。
 - 点击 **检测工具配置** 会逐项运行版本命令并显示每个工具的路径、版本或失败原因：内置 Yosys、Slang，Icarus 的 `iverilog`、`vvp`，Vivado 的 `vivado`、`xvlog`、`xelab`、`xsim`。检测使用当前对话框中填写的目录，未保存也可以先检测；Windows 会自动检查 `.exe` / `.bat` 文件是否存在。
 

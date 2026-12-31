@@ -669,6 +669,8 @@ function renderTabs() {
     const detected = detectDesignTop();
     topInput.placeholder = detected ? `${t('autoTop')} · ${detected}` : t('autoTop');
   }
+  if (document.getElementById('debug-top')) populateTopSelect('debug-top', false);
+  if (document.getElementById('tb-top')) populateTopSelect('tb-top', false);
   renderTree();
   const current = files.get(active);
   el('source-language').hidden = el('source-path').hidden = !current;
@@ -933,6 +935,29 @@ function resolvedDesignTop() {
 }
 function currentSynthesisOptions(extra: Partial<BuildOptions> = {}): BuildOptions {
   return { ...settings.options, ...extra, top: resolvedDesignTop() ?? '' };
+}
+function populateTopSelect(id: 'debug-top' | 'tb-top', autoSelect = false) {
+  const element = select(id);
+  const info = detectedTops(enabledFiles());
+  const previous = element.value;
+  const groups: HTMLOptGroupElement[] = [];
+  const tbSet = new Set(info.testbenchModules);
+  const tbGroup = document.createElement('optgroup');
+  tbGroup.label = t('testbenchModules');
+  const designGroup = document.createElement('optgroup');
+  designGroup.label = t('designModules');
+  for (const module of info.modules) {
+    const option = document.createElement('option');
+    option.value = module;
+    option.textContent = module;
+    (tbSet.has(module) ? tbGroup : designGroup).append(option);
+  }
+  if (tbGroup.children.length) groups.push(tbGroup);
+  if (designGroup.children.length) groups.push(designGroup);
+  element.replaceChildren(...groups);
+  const preferred = settings.vivadoTools.simTop || info.testbenchTop || info.designTop || info.modules[0] || '';
+  const keep = !autoSelect && info.modules.includes(previous);
+  element.value = keep ? previous : (info.modules.includes(preferred) ? preferred : info.modules[0] ?? '');
 }
 
 async function runExternalBehavioral(backend: 'iverilog' | 'vivado', baseDesign?: Design) {
@@ -2417,14 +2442,13 @@ let vivadoJob: string | undefined;
 let lastVivado: VivadoResult | undefined;
 
 function openTestbenchDialog() {
-  input('tb-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || resolvedDesignTop() || el('source-module').textContent || '';
+  populateTopSelect('tb-top', true);
   select('tb-backend').value = simulatorBackend === 'internal' ? 'iverilog' : simulatorBackend;
   el('tb-output').textContent = '';
   button('tb-run').disabled = button('tb-close').disabled = false;
   button('tb-cancel-run').hidden = true;
   tbDialog.showModal();
-  input('tb-top').focus();
-  input('tb-top').select();
+  select('tb-top').focus();
 }
 function openVivadoDialog() {
   input('vivado-top').value = resolvedDesignTop() || el('source-module').textContent || '';
@@ -2463,8 +2487,8 @@ function renderVivadoSummary(summary: VivadoResult['summary']) {
 }
 async function runTestbench() {
   if (tbJob) return;
-  const top = input('tb-top').value.trim();
-  if (!top) { input('tb-top').focus(); return; }
+  const top = select('tb-top').value.trim();
+  if (!top) { select('tb-top').focus(); return; }
   const jobId = crypto.randomUUID();
   tbJob = jobId;
   button('tb-run').disabled = button('tb-close').disabled = true;
@@ -2676,7 +2700,7 @@ async function loadDebugSignalList() {
   if (options.length) status(message('debugSignalsLoaded', { count: options.length }));
 }
 function signalPathCandidates(token: string, model: monaco.editor.ITextModel, position: monaco.Position) {
-  const top = input('debug-top').value.trim() || settings.vivadoTools.simTop || settings.options.top || '';
+  const top = select('debug-top').value.trim() || settings.vivadoTools.simTop || settings.options.top || '';
   const offset = model.getOffsetAt(position);
   const moduleName = moduleRanges(model.getValue()).find(range => range.start <= offset && offset <= range.end)?.name;
   const paths: string[] = [];
@@ -2727,8 +2751,8 @@ async function syncDebugBreakpoints() {
   }
 }
 function openDebugPanel() {
+  populateTopSelect('debug-top', !debugSession);
   if (!debugSession) {
-    if (!input('debug-top').value) input('debug-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || resolvedDesignTop() || el('source-module').textContent || '';
     input('debug-run-time').value = input('debug-run-time').value || '10ns';
     renderDebugWatch();
   }
@@ -2740,8 +2764,7 @@ function openDebugPanel() {
   setDebugControls();
   showInspector('debug');
   workspace.revealInspector();
-  input('debug-top').focus();
-  input('debug-top').select();
+  select('debug-top').focus();
 }
 button('debug-bp-add').onclick = async () => {
   const file = input('debug-bp-file').value.trim();
@@ -2782,8 +2805,8 @@ input('debug-signal-path').onkeydown = event => {
 };
 button('debug-start').onclick = async () => {
   if (debugSession || debugBusy) return;
-  const top = input('debug-top').value.trim();
-  if (!top) { input('debug-top').focus(); return; }
+  const top = select('debug-top').value.trim();
+  if (!top) { select('debug-top').focus(); return; }
   debugBusy = true; setDebugControls();
   el('debug-output').textContent = t('debugStarting');
   status(message('debugStarting'));

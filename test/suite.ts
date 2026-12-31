@@ -73,6 +73,8 @@ await test('top-module detection follows instantiation graph and prefers testben
   assert.equal(detected.designTop, 'top');
   assert.equal(detected.testbenchTop, 'tb_design');
   assert(detected.roots.includes('top') && detected.roots.includes('tb_design') && detected.roots.includes('extra'));
+  assert(detected.modules.includes('sub') && detected.modules.includes('top') && detected.modules.includes('tb_design'));
+  assert.deepEqual(detected.testbenchModules, ['tb_design']);
   const onlyDesign = detectTopModules([files[0], files[1]]);
   assert.equal(onlyDesign.designTop, 'top');
   assert.equal(onlyDesign.testbenchTop, 'top');

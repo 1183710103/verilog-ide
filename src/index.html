@@ -233,7 +233,7 @@
             </div>
             <div id="memory-pane" role="tabpanel" aria-labelledby="show-memory" hidden></div>
             <div id="debug-pane" role="tabpanel" aria-labelledby="show-debug" hidden>
-              <label><span data-i18n="testbenchTop"></span><input id="debug-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
+              <label><span data-i18n="testbenchTop"></span><select id="debug-top" required></select></label>
               <div class="debug-pane-row">
                 <label><span data-i18n="debugRunTimeShort"></span><input id="debug-run-time" spellcheck="false" placeholder="10ns"></label>
                 <span class="debug-time"><span data-i18n="debugTimeShort"></span><output id="debug-time">—</output></span>
@@ -374,7 +374,7 @@
       <div class="tool-body job-body">
         <div class="tool-pair">
           <label><span data-i18n="testbenchSimulator"></span><select id="tb-backend"><option value="iverilog">Icarus Verilog</option><option value="vivado">Vivado xsim</option></select></label>
-          <label><span data-i18n="testbenchTop"></span><input id="tb-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
+          <label><span data-i18n="testbenchTop"></span><select id="tb-top" required></select></label>
         </div>
         <div class="tool-pair">
           <label><span data-i18n="testbenchPlusargs"></span><input id="tb-plusargs" spellcheck="false" placeholder="+TEST +SEED=1"></label>

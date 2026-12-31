@@ -9,6 +9,8 @@ export interface DetectedTops {
   designTop?: string;
   testbenchTop?: string;
   roots: string[];
+  modules: string[];
+  testbenchModules: string[];
 }
 
 interface ModuleDef {
@@ -51,7 +53,7 @@ function escapeRegex(text: string) {
 /** Identify design and testbench top modules from the module instantiation graph. */
 export function detectTopModules(files: TopSource[]): DetectedTops {
   const defs = files.flatMap(moduleDefinitions);
-  if (!defs.length) return { roots: [] };
+  if (!defs.length) return { roots: [], modules: [], testbenchModules: [] };
   const names = [...new Set(defs.map(def => def.name))];
   const instantiated = new Set<string>();
   const children = new Map<string, Set<string>>();
@@ -102,5 +104,9 @@ export function detectTopModules(files: TopSource[]): DetectedTops {
     return score;
   };
   const testbenchTop = [...tbCandidates].sort((a, b) => tbScore(b) - tbScore(a))[0]?.name;
-  return { designTop, testbenchTop: testbenchTop ?? designTop, roots };
+  return {
+    designTop, testbenchTop: testbenchTop ?? designTop, roots,
+    modules: names,
+    testbenchModules: [...new Set(testbench.map(def => def.name))],
+  };
 }
