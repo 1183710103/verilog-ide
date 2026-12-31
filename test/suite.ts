@@ -11,6 +11,7 @@ import { parseSdcClockPeriod, parseTiming, parseUtilization, summarizeVivado } f
 import { detectNetlistTop, xilinxStubVerilog } from '../src/netlist-import';
 import { parseVcd } from '../src/vcd';
 import { isTestbenchSource } from '../src/testbench';
+import { detectTopModules } from '../src/top-module';
 import { debugCommandBody, startVivadoDebug, stopVivadoDebug, vivadoDebugCommand } from '../src/vivado-debug';
 import { chmod } from 'node:fs/promises';
 import { checkStorage, type Memory } from '../src/memory';
@@ -59,6 +60,23 @@ await test('source breadcrumbs skip comments, strings and definitions and keep u
   assert.equal(text.slice(ranges[1].start, ranges[1].end), 'module \\cpu.core ; endmodule');
   assert.equal(ranges[2].end, text.length);
   assert.deepEqual(['mod.sv', 'code.V', 'defs.svh', 'defs.vh', 'other'].map(fileKind), ['SV', 'V', 'SVH', 'VH', 'HDL']);
+});
+
+await test('top-module detection follows instantiation graph and prefers testbench roots', () => {
+  const files = [
+    { name: 'sub.sv', text: 'module sub(input logic a, output logic y); assign y = a; endmodule\n' },
+    { name: 'design.sv', text: 'module top(input logic a, output logic y); sub u_sub(.a(a), .y(y)); endmodule\n' },
+    { name: 'tb_design.sv', text: 'module tb_design; logic a; logic y; top dut(.a(a), .y(y)); initial begin $finish; end endmodule\n' },
+    { name: 'extra.v', text: 'module extra; endmodule\n' },
+  ];
+  const detected = detectTopModules(files);
+  assert.equal(detected.designTop, 'top');
+  assert.equal(detected.testbenchTop, 'tb_design');
+  assert(detected.roots.includes('top') && detected.roots.includes('tb_design') && detected.roots.includes('extra'));
+  const onlyDesign = detectTopModules([files[0], files[1]]);
+  assert.equal(onlyDesign.designTop, 'top');
+  assert.equal(onlyDesign.testbenchTop, 'top');
+  assert.equal(detectTopModules([]).designTop, undefined);
 });
 
 await test('testbench detection excludes tb files from built-in synthesis but keeps RTL files', () => {

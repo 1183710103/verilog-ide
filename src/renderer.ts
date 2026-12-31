@@ -20,6 +20,7 @@ import { bindModulePath, createTab, fileKind, moduleRanges } from './source-edit
 import { formatVerilog } from './formatter';
 import { parseVcd } from './vcd';
 import { isTestbenchSource } from './testbench';
+import { detectTopModules } from './top-module';
 import { extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
 import { quickFixesFor } from './quick-fixes';
 import { bindSynthesisSettings } from './synthesis-settings';
@@ -663,6 +664,11 @@ function switchTab(id: string) {
 }
 function renderTabs() {
   for (const file of files.values()) file.tab.update(file.source.id === active, file.dirty);
+  const topInput = input('top');
+  if (topInput) {
+    const detected = detectDesignTop();
+    topInput.placeholder = detected ? `${t('autoTop')} · ${detected}` : t('autoTop');
+  }
   renderTree();
   const current = files.get(active);
   el('source-language').hidden = el('source-path').hidden = !current;
@@ -827,7 +833,7 @@ async function lint() {
   const generation = lintGeneration;
   lintStatus(message('lintRunning'));
   try {
-    const result = await window.desktop.hdl(snapshotFor(lintFiles()), { ...settings.options, lint: settings.lint }, true);
+    const result = await window.desktop.hdl(snapshotFor(lintFiles()), currentSynthesisOptions({ lint: settings.lint }), true);
     if (generation !== lintGeneration) return;
     lintDiagnostics = result.diagnostics;
     refreshDiagnostics();
@@ -913,19 +919,24 @@ const memory = memoryEditor({
   },
 });
 let activeSynthesisJob: string | undefined;
+function detectedTops(list: FileTab[]) {
+  return detectTopModules(list.map(file => ({ name: file.source.name, text: file.model.getValue() })));
+}
 function detectTestbenchTop() {
-  for (const file of enabledFiles()) {
-    const text = file.model.getValue();
-    if (!/\$(?:finish|dumpvars|dumpfile|display)|\balways\s*#|\binitial\b/.test(text)) continue;
-    const ranges = moduleRanges(text);
-    const match = ranges.find(range => /(?:^|_)tb(?:$|_)|testbench/i.test(range.name)) ?? ranges[0];
-    if (match) return match.name;
-  }
-  return undefined;
+  return detectedTops(enabledFiles()).testbenchTop;
+}
+function detectDesignTop() {
+  return detectedTops(synthesisFiles()).designTop;
+}
+function resolvedDesignTop() {
+  return settings.options.top || detectDesignTop();
+}
+function currentSynthesisOptions(extra: Partial<BuildOptions> = {}): BuildOptions {
+  return { ...settings.options, ...extra, top: resolvedDesignTop() ?? '' };
 }
 
 async function runExternalBehavioral(backend: 'iverilog' | 'vivado', baseDesign?: Design) {
-  const top = settings.vivadoTools.simTop?.trim() || detectTestbenchTop() || settings.options.top;
+  const top = settings.vivadoTools.simTop?.trim() || detectTestbenchTop() || resolvedDesignTop();
   if (!top) { status(message('missingSimTop'), true); return; }
   const simulator = t(backend === 'iverilog' ? 'simulatorIcarus' : 'simulatorVivado');
   status(message('externalSimRunning', { simulator }));
@@ -969,7 +980,7 @@ async function synthesize(images?: BuildOptions['images']) {
     return;
   }
   if (synthesisBusy) { synthesisQueued = true; return; }
-  const currentOptions = settings.options;
+  const currentOptions = currentSynthesisOptions();
   if (images) currentOptions.images = images;
   const started = revision;
   const jobId = crypto.randomUUID();
@@ -2386,7 +2397,7 @@ async function exportNetlist(format: 'verilog' | 'json') {
   const jobId = crypto.randomUUID();
   status(message('exportingNetlist'));
   try {
-    const result = await window.desktop.hdl(synthesisSnapshot(), { ...settings.options, exportNetlist: format }, false, jobId);
+    const result = await window.desktop.hdl(synthesisSnapshot(), currentSynthesisOptions({ exportNetlist: format }), false, jobId);
     problems.setOutput(result);
     if (!result.ok || !result.netlistText) {
       problems.show(result.diagnostics.length ? 'diagnostics' : 'log');
@@ -2406,7 +2417,7 @@ let vivadoJob: string | undefined;
 let lastVivado: VivadoResult | undefined;
 
 function openTestbenchDialog() {
-  input('tb-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || settings.options.top || el('source-module').textContent || '';
+  input('tb-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || resolvedDesignTop() || el('source-module').textContent || '';
   select('tb-backend').value = simulatorBackend === 'internal' ? 'iverilog' : simulatorBackend;
   el('tb-output').textContent = '';
   button('tb-run').disabled = button('tb-close').disabled = false;
@@ -2416,7 +2427,7 @@ function openTestbenchDialog() {
   input('tb-top').select();
 }
 function openVivadoDialog() {
-  input('vivado-top').value = settings.options.top || el('source-module').textContent || '';
+  input('vivado-top').value = resolvedDesignTop() || el('source-module').textContent || '';
   input('vivado-part-field').value = settings.vivadoTools.vivadoPart || '';
   input('vivado-sdc').value = settings.vivadoTools.sdcFile || '';
   el('vivado-output').textContent = '';
@@ -2717,7 +2728,7 @@ async function syncDebugBreakpoints() {
 }
 function openDebugPanel() {
   if (!debugSession) {
-    if (!input('debug-top').value) input('debug-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || settings.options.top || el('source-module').textContent || '';
+    if (!input('debug-top').value) input('debug-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || resolvedDesignTop() || el('source-module').textContent || '';
     input('debug-run-time').value = input('debug-run-time').value || '10ns';
     renderDebugWatch();
   }
