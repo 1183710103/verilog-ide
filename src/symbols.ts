@@ -10,9 +10,14 @@ export function symbolKind(part: Part) {
   if (name === 'demux') return 'demux';
   if (isMemoryCell(part.type)) return 'memory';
   if (name === 'macc_v2') return 'macc';
+  if (/^lut[1-6]$/.test(name)) return 'lut';
+  if (/^muxf[78]$/.test(name)) return 'mux';
   if (/^(fa|lcu|alu|macc|lut|sop|bweqx|barrier|future_ff|fsm)$/.test(name)) return name;
+  if (/^carry[48]$/.test(name)) return 'lcu';
+  if (/^dsp48/.test(name)) return 'macc';
+  if (/^(ramb|uram)/.test(name)) return 'memory';
   if (/^(?:tri?buf|tbuf)$/.test(name)) return 'tribuf';
-  if (/dff|latch|^sr(?:_|$)|^ff$/.test(name)) return 'register';
+  if (/dff|latch|^sr(?:_|$)|^ff$|^(?:fdre|fdce|fdpe|fdse|ldce|ldpe)$/.test(name)) return 'register';
   return 'block';
 }
 

@@ -46,6 +46,8 @@
       <hr>
       <button type="button" role="menuitem" data-action="testbench" data-i18n="runTestbench"></button>
       <button type="button" role="menuitem" data-action="vivado" data-i18n="vivadoRun"></button>
+      <button type="button" role="menuitem" data-action="open-netlist" data-i18n="openNetlist"></button>
+      <button type="button" role="menuitem" data-action="debug" data-i18n="vivadoDebug"></button>
       <button type="button" role="menuitem" data-action="export-verilog" data-i18n="exportNetlistVerilog"></button>
       <button type="button" role="menuitem" data-action="export-json" data-i18n="exportNetlistJson"></button>
       <hr>
@@ -353,10 +355,49 @@
         <pre id="vivado-output" class="job-output" tabindex="0"></pre>
       </div>
       <div class="dialog-actions">
+        <button type="button" id="vivado-show-netlist" hidden data-i18n="vivadoShowNetlist"></button>
         <button type="button" id="vivado-save-netlist" hidden data-i18n="saveNetlist"></button>
         <button type="button" id="vivado-cancel-run" hidden data-i18n="cancel"></button>
         <button type="button" id="vivado-close" commandfor="vivado-dialog" command="close" data-i18n="close"></button>
         <button type="submit" id="vivado-run" class="primary" data-i18n="run"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="debug-dialog" class="tool-dialog job-dialog debug-dialog" aria-labelledby="debug-title">
+    <form method="dialog" id="debug-form">
+      <h2 id="debug-title"><span data-i18n="vivadoDebugTitle"></span></h2>
+      <div class="tool-body job-body">
+        <div class="tool-pair">
+          <label><span data-i18n="testbenchTop"></span><input id="debug-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
+          <label><span data-i18n="debugRunTime"></span><input id="debug-run-time" spellcheck="false" placeholder="100ns"></label>
+        </div>
+        <div class="debug-bp-grid">
+          <label><span data-i18n="debugFile"></span><input id="debug-bp-file" spellcheck="false"></label>
+          <label><span data-i18n="debugLine"></span><input id="debug-bp-line" type="number" min="1" value="1"></label>
+          <label><span data-i18n="debugCondition"></span><input id="debug-bp-condition" spellcheck="false"></label>
+          <button type="button" id="debug-bp-add" data-i18n="debugAddBreakpoint"></button>
+        </div>
+        <div class="debug-bps-head">
+          <span data-i18n="debugBreakpoints"></span>
+          <button type="button" id="debug-bp-clear" data-i18n="debugClearBreakpoints"></button>
+        </div>
+        <ul id="debug-bps" class="debug-bps"></ul>
+        <div class="debug-controls">
+          <button type="button" id="debug-start" class="primary" data-i18n="debugStart"></button>
+          <button type="button" id="debug-run" disabled data-i18n="debugRun"></button>
+          <button type="button" id="debug-step" disabled data-i18n="debugStep"></button>
+          <button type="button" id="debug-restart" disabled data-i18n="debugRestart"></button>
+          <button type="button" id="debug-stop" disabled data-i18n="debugStop"></button>
+          <span class="debug-time"><span data-i18n="debugTime"></span><output id="debug-time">—</output></span>
+        </div>
+        <div class="debug-signal-row">
+          <input id="debug-signal-path" spellcheck="false" data-i18n-placeholder="debugSignalPath">
+          <button type="button" id="debug-read-value" disabled data-i18n="debugReadValue"></button>
+        </div>
+        <pre id="debug-output" class="job-output" tabindex="0"></pre>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="debug-close" commandfor="debug-dialog" command="close" data-i18n="close"></button>
       </div>
     </form>
   </dialog>

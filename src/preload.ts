@@ -23,5 +23,9 @@ const desktop: Desktop = {
   vivado: (sources, options, jobId) => ipcRenderer.invoke('vivado', sources, options, jobId),
   saveText: (name, text) => ipcRenderer.invoke('saveText', name, text),
   pickFile: extensions => ipcRenderer.invoke('pickFile', extensions),
+  importNetlist: (netlistText, top, fileName, jobId) => ipcRenderer.invoke('importNetlist', netlistText, top, fileName, jobId),
+  vivadoDebugStart: (sources, options) => ipcRenderer.invoke('vivadoDebugStart', sources, options),
+  vivadoDebugCommand: (sessionId, command) => ipcRenderer.invoke('vivadoDebugCommand', sessionId, command),
+  vivadoDebugStop: sessionId => ipcRenderer.invoke('vivadoDebugStop', sessionId),
 };
 contextBridge.exposeInMainWorld('desktop', desktop);

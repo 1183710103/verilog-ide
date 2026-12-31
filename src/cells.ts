@@ -345,7 +345,123 @@ export function makeCell(part: Part): Evaluation {
   }
   const seq = makeSequential(part, width('Q'), flag);
   if (seq) return seq;
+  const xilinx = makeXilinxCell(part);
+  if (xilinx) return xilinx;
   throw new LocalizedError(message('unsupportedCell', { type, name: part.name }));
+}
+
+function verilogBits(value: string | undefined, width: number, fallback = '0') {
+  let text = (value ?? '').toLowerCase().replaceAll('_', '');
+  if (!text) return Array.from({ length: width }, () => fallback).join('');
+  const sized = /^\d*'([hbod])(.+)$/.exec(text);
+  if (sized) {
+    const [, base, digits] = sized;
+    if (base === 'b') text = digits;
+    else if (base === 'h') text = [...digits].map(char => char === 'x' || char === 'z' ? char.repeat(4) : parseInt(char, 16).toString(2).padStart(4, '0')).join('');
+    else if (base === 'o') text = [...digits].map(char => parseInt(char, 8).toString(2).padStart(3, '0')).join('');
+    else text = (() => { try { return BigInt(digits).toString(2); } catch { return ''; } })();
+  }
+  if (!/^[01xz]+$/.test(text)) return Array.from({ length: width }, () => fallback).join('');
+  return text.slice(0, width).padStart(width, fallback);
+}
+
+// Xilinx 7-series primitives emitted by Vivado write_verilog. They cover the
+// common LUT/FF/carry/buffer cells so imported Vivado netlists can run in the
+// built-in simulator; complex DSP/BRAM primitives remain visible in the schematic.
+function makeXilinxCell(part: Part): Evaluation | undefined {
+  const type = part.type.toUpperCase();
+  const pinWidth = (name: string) => part.pins.find(pin => pin.name === name)?.bits.length ?? 0;
+  const outputWidth = (name: string) => Math.max(1, pinWidth(name));
+  if (/^LUT[1-6]$/.test(type)) {
+    const count = Number(type[3]);
+    const init = verilogBits(part.parameters?.INIT, 1 << count, '0');
+    return read => {
+      let index = 0;
+      for (let i = 0; i < count; i++) {
+        const bit = read('I' + i)[0] ?? '0';
+        if (logic(bit) === 'x') return { O: ['x'] };
+        if (bit === '1') index |= 1 << i;
+      }
+      return { O: [init[init.length - 1 - index] as Logic ?? '0'] };
+    };
+  }
+  if (/^MUXF[78]$/.test(type)) {
+    return read => ({ O: [choose(logic(read('I0')[0]), logic(read('I1')[0]), logic(read('S')[0]))] });
+  }
+  if (type === 'CARRY4') {
+    return read => {
+      const di = read('DI'), s = read('S');
+      const ci = read('CI')[0], cyinit = read('CYINIT')[0];
+      let carry: Logic = ci === undefined ? logic(cyinit) : cyinit === undefined ? logic(ci) : or(logic(ci), logic(cyinit));
+      const co: Vector = [], o: Vector = [];
+      for (let i = 0; i < 4; i++) {
+        const diBit = di[i] ?? '0';
+        const sBit = s[i] ?? '0';
+        o.push(xor(sBit, carry));
+        carry = or(logic(diBit), and(logic(sBit), carry));
+        co.push(carry);
+      }
+      return { CO: co, O: o };
+    };
+  }
+  if (/^(?:FDRE|FDCE|FDPE|FDSE|LDCE|LDPE)$/.test(type)) {
+    const init = verilogBits(part.parameters?.INIT, 1, '0');
+    const initial: Logic = init === '1' ? '1' : init === '0' ? '0' : 'x';
+    return (read, memory) => {
+      let state = memory.state?.[0] ?? initial;
+      const d = logic(read('D')[0]);
+      if (type === 'LDCE' || type === 'LDPE') {
+        const gate = logic(read('G')[0]);
+        const enable = read('GE')[0] === undefined ? '1' : logic(read('GE')[0]);
+        if (gate === '1' && enable === '1') state = d;
+        if (type === 'LDCE' && logic(read('CLR')[0] ?? '0') === '1') state = '0';
+        if (type === 'LDPE' && logic(read('PRE')[0] ?? '0') === '1') state = '1';
+        memory.state = [state];
+        return { Q: [state] };
+      }
+      const clk = logic(read('C')[0]);
+      const rising = edge(memory.clock ?? 'x', clk, true);
+      memory.clock = clk;
+      const ce = read('CE')[0] === undefined ? '1' : logic(read('CE')[0]);
+      if (type === 'FDRE') {
+        const rst = logic(read('R')[0] ?? '0');
+        if (rising) state = rst === '1' ? '0' : rst === 'x' ? 'x' : ce === '1' ? d : state;
+      } else if (type === 'FDSE') {
+        const set = logic(read('S')[0] ?? '0');
+        if (rising) state = set === '1' ? '1' : set === 'x' ? 'x' : ce === '1' ? d : state;
+      } else {
+        if (rising && ce === '1') state = d;
+        if (type === 'FDCE' && logic(read('CLR')[0] ?? '0') === '1') state = '0';
+        if (type === 'FDPE' && logic(read('PRE')[0] ?? '0') === '1') state = '1';
+      }
+      memory.state = [state];
+      return { Q: [state] };
+    };
+  }
+  if (/^(?:BUFG|BUFGCE|BUFGCE_DIV|BUFH|BUFHCE|BUFR|IBUF|IBUFDS|IBUFG|IBUFGDS|OBUF|OBUFT|BUF|INV)$/.test(type)) {
+    return read => {
+      const width = outputWidth('O');
+      const input = extend(read('I'), width);
+      if (type === 'INV') return { O: input.map(inv) };
+      if (type === 'OBUFT') {
+        const t = logic(read('T')[0] ?? '0');
+        return { O: input.map(bit => t === '1' ? 'z' : bit) };
+      }
+      if (type === 'BUFGCE') {
+        const ce = logic(read('CE')[0] ?? '1');
+        return { O: input.map(bit => ce === '1' ? bit : '0') };
+      }
+      return { O: input };
+    };
+  }
+  if (type === 'VCC' || type === 'GND') {
+    const port = type === 'VCC' ? 'P' : 'G';
+    return () => ({ [port]: [type === 'VCC' ? '1' : '0'] });
+  }
+  if (type === 'PULLUP' || type === 'PULLDOWN') {
+    return () => ({ O: [type === 'PULLUP' ? '1' : '0'] });
+  }
+  return undefined;
 }
 
 function makeSequential(part: Part, width: number, flag: (name: string) => boolean): Evaluation | undefined {

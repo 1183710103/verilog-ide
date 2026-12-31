@@ -2234,7 +2234,7 @@ endmodule`);
   ipcMain.handle('vivado', async () => ({
     ok: true, log: 'vivado ok', utilization: '| Slice LUTs | 12 |', timing: '| WNS(ns) |',
     summary: { luts: 12, registers: 7, bram: 1, wns: -0.1, clockPeriod: 10, fmax: 99 },
-    netlist: 'module project_top; endmodule', netlistName: 'project_top-vivado.v',
+    netlist: 'module project_top(input wire a, output wire y); assign y = a; endmodule', netlistName: 'project_top-vivado.v',
   }));
   await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=vivado]').click()");
   await evaluate("document.getElementById('vivado-top').value='project_top'; document.getElementById('vivado-part-field').value='xc7a35tcpg236-1'; document.getElementById('vivado-run').click()");
@@ -2243,7 +2243,34 @@ endmodule`);
   ipcMain.handle('saveText', async () => 'C:\\tmp\\saved.v');
   await evaluate("document.getElementById('vivado-save-netlist').click()");
   await wait("document.getElementById('status').textContent.includes('saved.v')", 'save Vivado netlist');
-  await evaluate("document.getElementById('vivado-close').click()");
+  await evaluate("document.getElementById('vivado-show-netlist').click()");
+  await wait("document.getElementById('status').textContent.includes('project_top-vivado.v') && !!document.querySelector('#schematic svg')", 'show Vivado netlist in schematic');
+  ipcMain.removeHandler('vivadoDebugStart');
+  ipcMain.handle('vivadoDebugStart', async () => ({ ok: true, sessionId: 'debug-session', log: '[xsim] debug started' }));
+  ipcMain.removeHandler('vivadoDebugCommand');
+  ipcMain.handle('vivadoDebugCommand', async (_event, _session, command) => {
+    if (command.type === 'time') return { ok: true, log: '', value: '10 ns' };
+    if (command.type === 'getValue') return { ok: true, log: '', value: '1' };
+    if (command.type === 'run') return { ok: true, log: 'breakpoint hit at tb.sv:12', value: '' };
+    if (command.type === 'addBreakpoint') return { ok: true, log: 'breakpoint added', value: '' };
+    if (command.type === 'step') return { ok: true, log: 'stepped', value: '' };
+    return { ok: true, log: command.type, value: '' };
+  });
+  ipcMain.removeHandler('vivadoDebugStop');
+  ipcMain.handle('vivadoDebugStop', async () => undefined);
+  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=debug]').click()");
+  await evaluate("document.getElementById('debug-top').value='project_top'; document.getElementById('debug-bp-file').value='C:/tmp/tb.sv'; document.getElementById('debug-bp-line').value='12'; document.getElementById('debug-bp-add').click(); document.getElementById('debug-start').click()");
+  await wait("document.getElementById('debug-output').textContent.includes('debug started') && !document.getElementById('debug-run').disabled", 'Vivado debug session starts');
+  await evaluate("document.getElementById('debug-run').click()");
+  await wait("document.getElementById('debug-output').textContent.includes('breakpoint hit') && document.getElementById('debug-time').textContent.includes('10')", 'Vivado debug run and current time');
+  await evaluate("document.getElementById('debug-signal-path').value='/tb/dut/q'; document.getElementById('debug-read-value').click()");
+  await wait("document.getElementById('debug-output').textContent.includes('/tb/dut/q = 1')", 'Vivado debug signal read');
+  await evaluate("document.getElementById('debug-step').click()");
+  await wait("document.getElementById('debug-output').textContent.includes('stepped')", 'Vivado debug step');
+  await evaluate("document.getElementById('debug-stop').click()");
+  await wait("document.getElementById('debug-output').textContent.includes('stopped') || document.getElementById('debug-output').textContent.includes('结束')", 'Vivado debug stop');
+  await evaluate("document.getElementById('debug-close').click()");
+  console.log('OK Vivado netlist is displayed in the schematic and breakpoint debug UI works');
   ipcMain.removeHandler('hdl');
   ipcMain.handle('hdl', async (_event, _sources, options) => options.exportNetlist ? {
     ok: true, log: '', diagnostics: [], top: 'project_top', netlistText: 'module project_top; endmodule',

@@ -77,6 +77,38 @@ export interface VivadoResult {
   netlistName?: string;
 }
 
+export interface VivadoDebugStartOptions {
+  top: string;
+  standard: BuildOptions['standard'];
+  includes: string[];
+  defines: string[];
+  tools: ExternalTools;
+  timeoutMs: number;
+}
+
+export interface VivadoDebugStartResult {
+  ok: boolean;
+  sessionId?: string;
+  log: string;
+  logMessage?: Message;
+}
+
+export type VivadoDebugCommand =
+  | { type: 'addBreakpoint'; file: string; line: number; condition?: string }
+  | { type: 'clearBreakpoints' }
+  | { type: 'run'; time?: string; all?: boolean }
+  | { type: 'step' }
+  | { type: 'restart' }
+  | { type: 'time' }
+  | { type: 'getValue'; path: string };
+
+export interface VivadoDebugResponse {
+  ok: boolean;
+  log: string;
+  value?: string;
+  error?: string;
+}
+
 export interface BuildOptions {
   standard: '1364-2005' | '1800-2017' | '1800-2023';
   top: string;
@@ -171,4 +203,8 @@ export interface Desktop {
   vivado(sources: Source[], options: VivadoOptions, jobId?: string): Promise<VivadoResult>;
   saveText(name: string, text: string): Promise<string | undefined>;
   pickFile(extensions?: string[]): Promise<string | undefined>;
+  importNetlist(netlistText: string, top?: string, fileName?: string, jobId?: string): Promise<BuildResult>;
+  vivadoDebugStart(sources: Source[], options: VivadoDebugStartOptions): Promise<VivadoDebugStartResult>;
+  vivadoDebugCommand(sessionId: string, command: VivadoDebugCommand): Promise<VivadoDebugResponse>;
+  vivadoDebugStop(sessionId: string): Promise<void>;
 }

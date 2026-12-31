@@ -8,11 +8,12 @@ import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, delimiter, parse, win32 } from 'node:path';
 import { summarizeVivado } from './vivado-report';
+import { detectNetlistTop, xilinxStubVerilog } from './netlist-import';
 import type { BuildOptions, BuildResult, Diagnostic, Netlist, Source, TestbenchOptions, TestbenchResult, VivadoOptions, VivadoResult } from './protocol';
 
 const logHalfLimit = 1_000_000;
 
-function killProcessTree(child: ReturnType<typeof spawn>) {
+export function killProcessTree(child: ReturnType<typeof spawn>) {
   if (!child.pid) return;
   if (process.platform === 'win32') {
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
@@ -25,7 +26,7 @@ function quoteCommandArg(value: string) {
   return '"' + value.replaceAll('"', '""') + '"';
 }
 
-function spawnCommand(executable: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+export function spawnCommand(executable: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   if (process.platform === 'win32' && /\.(bat|cmd)$/i.test(executable)) {
     const line = [executable, ...args].map(quoteCommandArg).join(' ');
     return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
@@ -35,7 +36,7 @@ function spawnCommand(executable: string, args: string[], options: { cwd: string
   return spawn(executable, args, { ...options, windowsHide: true });
 }
 
-function run(executable: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, options: { signal?: AbortSignal; timeout?: number } = {}) {
+export function run(executable: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, options: { signal?: AbortSignal; timeout?: number } = {}) {
   return new Promise<{ code: number | null; log: string; truncated: boolean }>((resolveRun, reject) => {
     if (options.signal?.aborted) {
       reject(new LocalizedError(message('jobCancelled')));
@@ -295,23 +296,25 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
   }
 }
 
-async function writeExternalSources(workspace: string, sources: Source[]) {
+export async function writeExternalSources(workspace: string, sources: Source[]) {
   const copies = new Map<string, string>();
   const inputs: string[] = [];
   const sourceDirs: string[] = [];
+  const relativeByPath = new Map<string, string>();
   for (const [index, source] of sources.entries()) {
     const relative = (source.path ? overlayPath(source.path) : join('scratch', source.name || `source-${index}.sv`))
       .replaceAll('\\', '/');
     const path = join(workspace, relative);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, await memoryPaths(source, workspace, copies), 'utf8');
-    if (source.path) sourceDirs.push(dirname(source.path));
+    if (source.path) { sourceDirs.push(dirname(source.path)); relativeByPath.set(source.path, relative); }
+    relativeByPath.set(source.name, relative);
     if (!/\.(svh|vh)$/i.test(source.name)) inputs.push(relative);
   }
-  return { inputs, sourceDirs: [...new Set(sourceDirs)] };
+  return { inputs, sourceDirs: [...new Set(sourceDirs)], relativeByPath };
 }
 
-function configuredTool(binDir: string | undefined, name: string, batchOnWindows = false) {
+export function configuredTool(binDir: string | undefined, name: string, batchOnWindows = false) {
   const directory = binDir?.trim();
   const extension = process.platform === 'win32' ? (batchOnWindows ? '.bat' : '.exe') : '';
   const fileName = name + extension;
@@ -450,7 +453,7 @@ export async function vivadoJob(sources: Source[], options: VivadoOptions, signa
   }
 }
 
-function environmentFor(binDir?: string) {
+export function environmentFor(binDir?: string) {
   const environment = { ...process.env };
   const directory = binDir?.trim();
   if (directory) {
@@ -458,4 +461,42 @@ function environmentFor(binDir?: string) {
     environment.PATH = [resolve(directory), process.env.PATH ?? ''].join(delimiter);
   }
   return environment;
+}
+
+
+export async function importNetlistJob(netlistText: string, preferredTop: string | undefined, fileName: string | undefined, packagedRoot?: string, signal?: AbortSignal): Promise<BuildResult> {
+  let workspace: string | undefined;
+  try {
+    if (!netlistText.trim()) return { ok: false, log: '', logMessage: message('emptyNetlist'), diagnostics: [] };
+    const top = detectNetlistTop(netlistText, preferredTop);
+    if (!top || !/^[\w$]+$/.test(top)) return { ok: false, log: '', logMessage: message('netlistTopMissing'), diagnostics: [] };
+    workspace = await mkdtemp(join(tmpdir(), 'verilog-ide-netlist-'));
+    await writeFile(join(workspace, 'netlist.v'), netlistText, 'utf8');
+    await writeFile(join(workspace, 'stubs.v'), xilinxStubVerilog(netlistText), 'utf8');
+    const executableName = process.platform === 'win32' ? 'yosys.exe' : 'yosys';
+    const root = packagedRoot && existsSync(join(packagedRoot, 'bin', executableName))
+      ? packagedRoot : process.env.VERILOG_IDE_TOOLCHAIN;
+    const executable = root ? join(resolve(root), 'bin', executableName) : executableName;
+    const environment = environmentFor(root ? join(resolve(root), 'bin') : undefined);
+    const script = [
+      'read_verilog -lib stubs.v',
+      'read_verilog -sv netlist.v',
+      `hierarchy -top ${top}`,
+      'proc',
+      'opt_clean',
+      'write_json design.json',
+    ].join('\n') + '\n';
+    await writeFile(join(workspace, 'import.ys'), script, 'utf8');
+    const execution = await run(executable, ['-Q', '-T', '-s', 'import.ys'], workspace, environment, { signal });
+    const log = `[import.ys]\n${script}\n${execution.log}`;
+    if (execution.code !== 0) return { ok: false, log, diagnostics: [] };
+    const netlist = JSON.parse(await readFile(join(workspace, 'design.json'), 'utf8')) as Netlist;
+    return { ok: true, log, diagnostics: [], netlist, top, sourceNetlist: netlist };
+  } catch (error) {
+    const detail = errorMessage(error);
+    if (typeof detail !== 'string') return { ok: false, log: '', logMessage: detail, diagnostics: [] };
+    return { ok: false, log: detail, diagnostics: [], logMessage: detail.includes('ENOENT') ? message('missingTools') : undefined };
+  } finally {
+    if (workspace) await rm(workspace, { recursive: true, force: true }).catch(() => {});
+  }
 }

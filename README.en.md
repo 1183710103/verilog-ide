@@ -52,6 +52,8 @@ From the **File** menu:
 - **Export netlist (Verilog) / (JSON)**: reruns synthesis with the current settings and saves the gate-level netlist.
 - While synthesis is running, the title-bar **Synthesize** button becomes **Cancel** and aborts the Yosys job; Icarus, xsim and Vivado jobs can also be cancelled.
 - Diagnostics with fixes show a lightbulb / **Quick Fix** context action, including inserting a missing semicolon, appending `endmodule`, adding a `default` case item, adding a `timescale` directive and declaring an undeclared identifier as `logic`.
+- **Open netlist and display...** imports a generated Verilog netlist (for example Vivado `write_verilog` output), converts it with the bundled Yosys and automatically generated Xilinx primitive blackbox stubs, and shows it in the built-in schematic. **Show in built-in schematic** in the Vivado dialog displays the freshly generated netlist directly. Common LUT1-LUT6, MUXF7/F8, CARRY4, FDRE/FDCE/FDPE/FDSE and BUFG/IBUF/OBUF primitives also run in the built-in simulator; complex DSP/BRAM primitives are visible in the schematic but need the Vivado simulator for behavioral simulation.
+- **Vivado breakpoint debug...** starts an interactive Vivado xsim session entirely from this workbench: choose the testbench top, add source breakpoints by file, line and optional condition, run, step, restart, stop the session, read the current simulation time, read signal values by path and inspect the xsim output log. The session uses `xvlog -sv`, `xelab -debug typical` and interactive `xsim <snapshot>`; Windows invokes `.bat` files through `cmd.exe` and forwards standard input/output.
 
 ## Windows notes
 

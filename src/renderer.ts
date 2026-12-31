@@ -2030,6 +2030,43 @@ searchInput.onkeydown = event => {
   buttons[next].focus();
 };
 
+async function displayNetlistText(text: string, top: string | undefined, fileName: string | undefined) {
+  if (!text.trim()) { status(message('emptyNetlist'), true); return; }
+  const jobId = crypto.randomUUID();
+  status(message('netlistImporting'));
+  try {
+    const result = await window.desktop.importNetlist(text, top, fileName, jobId);
+    problems.setOutput(result);
+    if (!result.ok || !result.netlist || !result.top) {
+      problems.show('log');
+      status(message('netlistImportFailed'), true);
+      return;
+    }
+    const nextDesign = compile(result.netlist, result.top, result.sourceNetlist);
+    stop();
+    design = nextDesign;
+    resetSignalTree(nextDesign);
+    memory.load(nextDesign.memories ?? [], undefined);
+    for (const id of probes.keys()) displayRadices.delete(id);
+    probes.clear();
+    scopes = [nextDesign.root];
+    watched = new Set(nextDesign.signals.filter(signal => signal.direction && (signal.editable || !signal.name.includes('.'))).slice(0, 16).map(signal => signal.id));
+    cursor = viewStart = 0; viewSpan = end;
+    clockOverrides.clear(); cellDelays.clear(); displayRadices.clear();
+    frame = undefined; chipType = ''; simulationError = '';
+    buildRevision = revision;
+    builtMode = 'gate';
+    setModeTab('gate');
+    renderSynthesisStatus();
+    renderInspector();
+    showScope();
+    updateNavigation();
+    draw();
+    request({ type: 'load', design, timing: simTiming() });
+    workspace.showSplit();
+    status(message('netlistShown', { name: fileName || result.top }));
+  } catch (error) { status(errorMessage(error), true); }
+}
 async function exportNetlist(format: 'verilog' | 'json') {
   if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
   if (synthesisBusy) { status(message('synthRunning'), true); return; }
@@ -2072,6 +2109,7 @@ function openVivadoDialog() {
   el('vivado-summary').replaceChildren();
   el('vivado-summary').hidden = true;
   button('vivado-save-netlist').hidden = true;
+  button('vivado-show-netlist').hidden = true;
   button('vivado-run').disabled = button('vivado-close').disabled = false;
   button('vivado-cancel-run').hidden = true;
   lastVivado = undefined;
@@ -2146,6 +2184,7 @@ async function runVivado() {
   button('vivado-run').disabled = button('vivado-close').disabled = true;
   button('vivado-cancel-run').hidden = false;
   button('vivado-save-netlist').hidden = true;
+  button('vivado-show-netlist').hidden = true;
   el('vivado-summary').replaceChildren();
   el('vivado-summary').hidden = true;
   el('vivado-output').textContent = t('vivadoRunning');
@@ -2169,6 +2208,7 @@ async function runVivado() {
     el('vivado-output').textContent = prefix + result.log + reports;
     renderVivadoSummary(result.summary);
     button('vivado-save-netlist').hidden = !result.netlist;
+    button('vivado-show-netlist').hidden = !result.netlist;
     const cancelled = result.logMessage && typeof result.logMessage !== 'string' && result.logMessage.key === 'jobCancelled';
     if (cancelled) status(message('jobCancelled'));
     else status(result.ok ? message('vivadoDone') : message('vivadoFailed'), !result.ok);
@@ -2191,6 +2231,186 @@ button('vivado-pick-sdc').onclick = async () => {
   const path = await window.desktop.pickFile(['sdc', 'xdc', 'tcl']);
   if (path && vivadoDialog.open) input('vivado-sdc').value = path;
 };
+button('vivado-show-netlist').onclick = () => {
+  if (!lastVivado?.netlist) return;
+  const top = input('vivado-top').value.trim();
+  const name = lastVivado.netlistName;
+  const text = lastVivado.netlist;
+  vivadoDialog.close();
+  void displayNetlistText(text, top, name);
+};
+async function openNetlistFile() {
+  const path = await window.desktop.pickFile(['v', 'sv']);
+  if (!path) return;
+  const result = await window.desktop.openPaths([path]);
+  const source = result.sources[0];
+  if (!source) { status(message('netlistImportFailed'), true); return; }
+  void displayNetlistText(source.text, undefined, source.name);
+}
+const debugDialog = dialog('debug-dialog');
+let debugSession: string | undefined;
+let debugBreakpoints: { file: string; line: number; condition?: string }[] = [];
+let debugBusy = false;
+
+function renderDebugBreakpoints() {
+  const host = el('debug-bps');
+  host.dataset.empty = t('debugNoBreakpoints');
+  host.replaceChildren(...debugBreakpoints.map((bp, index) => {
+    const item = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = `${bp.file}:${bp.line}` + (bp.condition ? `  [${bp.condition}]` : '');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.title = t('close');
+    remove.setAttribute('aria-label', t('close'));
+    remove.onclick = () => { debugBreakpoints.splice(index, 1); renderDebugBreakpoints(); void syncDebugBreakpoints(); };
+    item.append(label, remove);
+    return item;
+  }));
+}
+function setDebugControls() {
+  const active = !!debugSession;
+  button('debug-start').disabled = active || debugBusy;
+  button('debug-close').disabled = debugBusy;
+  for (const id of ['debug-run', 'debug-step', 'debug-restart', 'debug-stop', 'debug-read-value']) button(id).disabled = !active || debugBusy;
+}
+function appendDebugOutput(text: string) {
+  if (!text) return;
+  const output = el('debug-output');
+  output.textContent += (output.textContent ? '\n' : '') + text;
+  output.scrollTop = output.scrollHeight;
+}
+async function runDebugCommand(command: Parameters<typeof window.desktop.vivadoDebugCommand>[1]) {
+  if (!debugSession) return undefined;
+  const response = await window.desktop.vivadoDebugCommand(debugSession, command);
+  if (response.log) appendDebugOutput(response.log);
+  if (response.error) appendDebugOutput((response.ok ? '' : t('debugCommandFailed') + ': ') + response.error);
+  return response;
+}
+async function refreshDebugTime() {
+  const response = await runDebugCommand({ type: 'time' });
+  if (response) el('debug-time').textContent = response.value?.trim() || '—';
+}
+async function syncDebugBreakpoints() {
+  if (!debugSession) return;
+  await runDebugCommand({ type: 'clearBreakpoints' });
+  for (const bp of debugBreakpoints) {
+    await runDebugCommand({ type: 'addBreakpoint', file: bp.file, line: bp.line, condition: bp.condition });
+  }
+}
+function openDebugDialog() {
+  input('debug-top').value = settings.options.top || el('source-module').textContent || '';
+  input('debug-bp-file').value = files.get(active)?.source.path ?? '';
+  input('debug-bp-line').value = String(editor.getPosition()?.lineNumber ?? 1);
+  input('debug-bp-condition').value = '';
+  input('debug-signal-path').value = '';
+  el('debug-time').textContent = '—';
+  el('debug-output').textContent = '';
+  debugBreakpoints = [];
+  renderDebugBreakpoints();
+  setDebugControls();
+  debugDialog.showModal();
+  input('debug-top').focus();
+  input('debug-top').select();
+}
+button('debug-bp-add').onclick = async () => {
+  const file = input('debug-bp-file').value.trim();
+  const line = Math.floor(input('debug-bp-line').valueAsNumber);
+  const condition = input('debug-bp-condition').value.trim() || undefined;
+  if (!file || !Number.isFinite(line) || line < 1) { input('debug-bp-file').focus(); return; }
+  debugBreakpoints.push({ file, line, condition });
+  renderDebugBreakpoints();
+  if (debugSession) {
+    const response = await runDebugCommand({ type: 'addBreakpoint', file, line, condition });
+    if (response?.ok) status(message('debugBreakpointAdded', { file: file.split(/[\\/]/).at(-1) ?? file, line }));
+  }
+};
+button('debug-bp-clear').onclick = () => {
+  debugBreakpoints = [];
+  renderDebugBreakpoints();
+  void syncDebugBreakpoints();
+};
+button('debug-start').onclick = async () => {
+  if (debugSession || debugBusy) return;
+  const top = input('debug-top').value.trim();
+  if (!top) { input('debug-top').focus(); return; }
+  debugBusy = true; setDebugControls();
+  el('debug-output').textContent = t('debugStarting');
+  status(message('debugStarting'));
+  try {
+    const result = await window.desktop.vivadoDebugStart(snapshot(), {
+      top, standard: settings.options.standard, includes: settings.options.includes,
+      defines: settings.options.defines, tools: settings.tools, timeoutMs: 5 * 60 * 1000,
+    });
+    const prefix = result.logMessage ? translate(result.logMessage) + '\n' : '';
+    el('debug-output').textContent = prefix + result.log;
+    if (!result.ok || !result.sessionId) {
+      status(message('debugStartFailed'), true);
+      return;
+    }
+    debugSession = result.sessionId;
+    for (const bp of debugBreakpoints) {
+      await runDebugCommand({ type: 'addBreakpoint', file: bp.file, line: bp.line, condition: bp.condition });
+    }
+    await refreshDebugTime();
+    status(message('debugStarted'));
+  } catch (error) {
+    el('debug-output').textContent = translate(errorMessage(error));
+    status(errorMessage(error), true);
+  } finally {
+    debugBusy = false; setDebugControls();
+  }
+};
+button('debug-run').onclick = async () => {
+  if (!debugSession || debugBusy) return;
+  debugBusy = true; setDebugControls();
+  status(message('debugRunning'));
+  try {
+    await runDebugCommand({ type: 'run', time: input('debug-run-time').value.trim() || undefined });
+    await refreshDebugTime();
+  } finally { debugBusy = false; setDebugControls(); }
+};
+button('debug-step').onclick = async () => {
+  if (!debugSession || debugBusy) return;
+  debugBusy = true; setDebugControls();
+  try {
+    await runDebugCommand({ type: 'step' });
+    await refreshDebugTime();
+  } finally { debugBusy = false; setDebugControls(); }
+};
+button('debug-restart').onclick = async () => {
+  if (!debugSession || debugBusy) return;
+  debugBusy = true; setDebugControls();
+  try {
+    await runDebugCommand({ type: 'restart' });
+    await refreshDebugTime();
+  } finally { debugBusy = false; setDebugControls(); }
+};
+button('debug-read-value').onclick = async () => {
+  if (!debugSession || debugBusy) return;
+  const path = input('debug-signal-path').value.trim();
+  if (!path) { input('debug-signal-path').focus(); return; }
+  debugBusy = true; setDebugControls();
+  try {
+    const response = await runDebugCommand({ type: 'getValue', path });
+    if (response?.ok) appendDebugOutput(`${path} = ${response.value ?? ''}`);
+  } finally { debugBusy = false; setDebugControls(); }
+};
+button('debug-stop').onclick = async () => {
+  if (!debugSession) return;
+  const id = debugSession;
+  debugSession = undefined;
+  try { await window.desktop.vivadoDebugStop(id); } catch { /* Session may have exited. */ }
+  appendDebugOutput(t('debugSessionStopped'));
+  status(message('debugSessionStopped'));
+  el('debug-time').textContent = '—';
+  setDebugControls();
+};
+button('debug-close').onclick = () => debugDialog.close();
+debugDialog.addEventListener('close', () => {
+  if (debugSession) button('debug-stop').click();
+});
 button('vivado-save-netlist').onclick = async () => {
   if (!lastVivado?.netlist) return;
   const name = lastVivado.netlistName || 'netlist.v';
@@ -2209,6 +2429,8 @@ for (const item of document.querySelectorAll<HTMLButtonElement>('#file-menu [dat
       case 'save-as': void save(true); break;
       case 'testbench': openTestbenchDialog(); break;
       case 'vivado': openVivadoDialog(); break;
+      case 'open-netlist': void openNetlistFile(); break;
+      case 'debug': openDebugDialog(); break;
       case 'export-verilog': void exportNetlist('verilog'); break;
       case 'export-json': void exportNetlist('json'); break;
     }
