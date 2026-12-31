@@ -48,6 +48,23 @@
 - 悬停在关键字、系统任务或声明上可查看说明与签名；输入系统任务括号或逗号时显示参数签名提示。
 - 日志面板支持按文本筛选和导出当前日志；波形面板的导出按钮可将当前设计在仿真时长内的所有信号导出为 VCD 文件。
 
+### 外部工具：行为仿真、Vivado 时序与网表导出
+
+在「综合与检查设置」→「目录与参数」→「外部工具」中填写本机工具目录。Windows 和 Linux 使用相同配置界面，程序会自动使用 `.exe` 或 `.bat` 后缀。
+
+- **Icarus Verilog bin 目录**：包含 `iverilog` / `vvp`（Windows 为 `iverilog.exe` / `vvp.exe`）。用于行为级 SystemVerilog testbench 仿真。留空时从系统 `PATH` 查找。
+- **Vivado bin 目录**：包含 `vivado`、`xvlog`、`xelab`、`xsim`（Windows 为 `.bat`）。用于行为级 xsim 仿真以及 Vivado 综合、实现、资源利用率和时序报告。留空时从系统 `PATH` 查找。
+- **Vivado 器件型号**：例如 `xc7a35tcpg236-1`。
+- **SDC 约束文件**：供 Vivado 综合与实现使用；留空时流程仍可运行，但时序报告为无约束结果。
+
+在「文件」菜单中：
+
+- **运行测试平台仿真…**：选择 Icarus Verilog 或 Vivado xsim，填写测试平台顶层模块、plusargs 和超时时间，可随时取消。输出显示在对话框中，包括编译命令、运行命令和 `$display` 等仿真输出。
+- **Vivado 综合与时序报告…**：运行综合、布局布线，显示资源利用率（LUT、寄存器、BRAM、DSP）和时序摘要（WNS、TNS、WHS、THS、依据 SDC 时钟周期估算的 Fmax），并可在对话框中保存 Vivado 网表。
+- **导出网表（Verilog）/（JSON）**：使用当前综合设置重新生成门级网表并保存到指定文件。
+- 综合进行中，标题栏的「综合」按钮会变为「取消」，点击可终止正在运行的 Yosys 任务；Icarus、xsim 和 Vivado 任务同样支持取消。
+- 编辑器中带诊断的代码会显示快速修复（灯泡/右键「快速修复」），支持补充分号、补充 `endmodule`、为不完整 `case` 添加 `default`、添加 `timescale` 指令以及为未声明标识符添加 `logic` 声明。
+
 ### Windows 使用说明
 
 - 本工具面向 Windows 和 Linux 桌面环境，文件树、最近项目、项目配置、VCD 导出和外部修改检测均按原生路径处理；Windows 路径可以使用反斜杠输入，项目配置内部统一保存为可移植路径。

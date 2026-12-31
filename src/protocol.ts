@@ -30,6 +30,53 @@ export interface OpenResult {
   root?: string;
 }
 
+export interface ExternalTools {
+  iverilogBin?: string;
+  vivadoBin?: string;
+}
+
+export interface TestbenchOptions {
+  backend: 'iverilog' | 'vivado';
+  top: string;
+  standard: BuildOptions['standard'];
+  includes: string[];
+  defines: string[];
+  parameters: string[];
+  plusargs: string[];
+  timeoutMs: number;
+  tools: ExternalTools;
+}
+
+export interface TestbenchResult {
+  ok: boolean;
+  log: string;
+  logMessage?: Message;
+  command?: string;
+}
+
+export interface VivadoOptions {
+  top: string;
+  part: string;
+  sdc?: string;
+  standard: BuildOptions['standard'];
+  includes: string[];
+  defines: string[];
+  tools: ExternalTools;
+  timeoutMs: number;
+}
+
+export interface VivadoResult {
+  ok: boolean;
+  log: string;
+  logMessage?: Message;
+  command?: string;
+  utilization?: string;
+  timing?: string;
+  summary?: import('./vivado-report').VivadoSummary;
+  netlist?: string;
+  netlistName?: string;
+}
+
 export interface BuildOptions {
   standard: '1364-2005' | '1800-2017' | '1800-2023';
   top: string;
@@ -46,6 +93,7 @@ export interface BuildOptions {
   images?: import('./memory').Image[];
   extraCommands?: string[];
   lint?: import('./lint-config').LintConfig;
+  exportNetlist?: 'verilog' | 'json';
 }
 
 export type Bit = number | '0' | '1' | 'x' | 'z';
@@ -99,6 +147,7 @@ export interface BuildResult {
   netlist?: Netlist;
   sourceNetlist?: Netlist;
   top?: string;
+  netlistText?: string;
 }
 export interface Desktop {
   open(): Promise<Source[]>;
@@ -116,5 +165,10 @@ export interface Desktop {
   deletePath(path: string): Promise<void>;
   statFiles(paths: string[]): Promise<Record<string, FileStat | null>>;
   pathForFile(file: File): string;
-  hdl(sources: Source[], options: BuildOptions, lint: boolean): Promise<BuildResult>;
+  hdl(sources: Source[], options: BuildOptions, lint: boolean, jobId?: string): Promise<BuildResult>;
+  cancelJob(jobId: string): Promise<void>;
+  testbench(sources: Source[], options: TestbenchOptions, jobId?: string): Promise<TestbenchResult>;
+  vivado(sources: Source[], options: VivadoOptions, jobId?: string): Promise<VivadoResult>;
+  saveText(name: string, text: string): Promise<string | undefined>;
+  pickFile(extensions?: string[]): Promise<string | undefined>;
 }

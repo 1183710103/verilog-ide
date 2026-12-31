@@ -7,20 +7,62 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, delimiter, parse, win32 } from 'node:path';
-import type { BuildOptions, BuildResult, Diagnostic, Netlist, Source } from './protocol';
+import { summarizeVivado } from './vivado-report';
+import type { BuildOptions, BuildResult, Diagnostic, Netlist, Source, TestbenchOptions, TestbenchResult, VivadoOptions, VivadoResult } from './protocol';
 
 const logHalfLimit = 1_000_000;
 
-function run(executable: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv) {
+function killProcessTree(child: ReturnType<typeof spawn>) {
+  if (!child.pid) return;
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+  } else {
+    child.kill();
+  }
+}
+
+function quoteCommandArg(value: string) {
+  return '"' + value.replaceAll('"', '""') + '"';
+}
+
+function spawnCommand(executable: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+  if (process.platform === 'win32' && /\.(bat|cmd)$/i.test(executable)) {
+    const line = [executable, ...args].map(quoteCommandArg).join(' ');
+    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+      ...options, windowsHide: true, windowsVerbatimArguments: true,
+    });
+  }
+  return spawn(executable, args, { ...options, windowsHide: true });
+}
+
+function run(executable: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, options: { signal?: AbortSignal; timeout?: number } = {}) {
   return new Promise<{ code: number | null; log: string; truncated: boolean }>((resolveRun, reject) => {
-    const child = spawn(executable, args, { cwd, env: environment, windowsHide: true });
+    if (options.signal?.aborted) {
+      reject(new LocalizedError(message('jobCancelled')));
+      return;
+    }
+    const child = spawnCommand(executable, args, { cwd, env: environment });
+    let settled = false;
     let head = '';
     let tail = '';
     let truncated = false;
+    const finish = (error?: unknown, result?: { code: number | null; log: string; truncated: boolean }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      options.signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else resolveRun(result!);
+    };
     const timeout = setTimeout(() => {
-      child.kill();
-      reject(new LocalizedError(message('toolTimeout')));
-    }, 45_000);
+      killProcessTree(child);
+      finish(new LocalizedError(message('toolTimeout')));
+    }, options.timeout ?? 45_000);
+    const abort = () => {
+      killProcessTree(child);
+      finish(new LocalizedError(message('jobCancelled')));
+    };
+    options.signal?.addEventListener('abort', abort, { once: true });
     const receive = (data: string) => {
       const headRoom = logHalfLimit - head.length;
       head += data.slice(0, headRoom);
@@ -29,15 +71,14 @@ function run(executable: string, args: string[], cwd: string, environment: NodeJ
       truncated = true;
       tail = tail.slice(-logHalfLimit);
     };
-    child.stdout.setEncoding('utf8').on('data', receive);
-    child.stderr.setEncoding('utf8').on('data', receive);
-    child.on('error', error => { clearTimeout(timeout); reject(error); });
+    child.stdout?.setEncoding('utf8').on('data', receive);
+    child.stderr?.setEncoding('utf8').on('data', receive);
+    child.on('error', error => finish(error));
     child.on('close', code => {
-      clearTimeout(timeout);
       const log = truncated
         ? head.slice(0, (head.lastIndexOf('\n') + 1) || head.length) + '\n' + tail.slice(tail.indexOf('\n') + 1)
         : head + tail;
-      resolveRun({ code, log, truncated });
+      finish(undefined, { code, log, truncated });
     });
   });
 }
@@ -176,7 +217,7 @@ function diagnostics(log: string, files: Map<string, Source>) {
   return result;
 }
 
-export async function hdlJob(sources: Source[], options: BuildOptions, lint: boolean, packagedRoot?: string): Promise<BuildResult> {
+export async function hdlJob(sources: Source[], options: BuildOptions, lint: boolean, packagedRoot?: string, signal?: AbortSignal): Promise<BuildResult> {
   let workspace: string | undefined;
   try {
     workspace = await mkdtemp(join(tmpdir(), 'verilog-ide-'));
@@ -214,7 +255,7 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
     let preparation = '';
     if (prepare && options.images?.length) {
       await writeFile(join(workspace, 'prepare.ys'), prepare);
-      const first = await run(executable, ['-Q', '-T', '-s', 'prepare.ys'], workspace, environment);
+      const first = await run(executable, ['-Q', '-T', '-s', 'prepare.ys'], workspace, environment, { signal });
       if (first.code !== 0) return { ok: false, log: first.log, diagnostics: diagnostics(first.log, files) };
       preparation = '[prepare.ys]\n' + prepare + '\n' + first.log + '\n';
       const path = join(workspace, 'source.json');
@@ -225,7 +266,7 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
     await writeFile(join(workspace, 'job.ys'), script, 'utf8');
     const argv = lint ? ['-F', 'inputs.f', '--diag-json', 'diagnostics.json', ...lintArgs(options.lint)]
       : ['-Q', '-T', '-s', 'job.ys'];
-    const { code, log, truncated } = await run(executable, argv, workspace, environment);
+    const { code, log, truncated } = await run(executable, argv, workspace, environment, { signal });
     const items = lint ? await lintDiagnostics(workspace, files) : undefined;
     const result: BuildResult = { ok: code === 0, log, diagnostics: items ?? diagnostics(log, files) };
     if (truncated) result.logMessage = message('toolLogTruncated');
@@ -236,6 +277,14 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
     result.sourceNetlist = JSON.parse(await readFile(join(workspace, 'source.json'), 'utf8')) as Netlist;
     result.top = Object.keys(result.netlist.modules).find(name => /1$/.test(result.netlist!.modules[name].attributes?.top ?? ''));
     if (!result.top) throw new LocalizedError(message('noTop'));
+    if (options.exportNetlist === 'json') {
+      result.netlistText = JSON.stringify(result.netlist, null, 2) + '\n';
+    } else if (options.exportNetlist === 'verilog') {
+      await writeFile(join(workspace, 'export.ys'), 'read_json design.json\nwrite_verilog -noattr netlist.v\n', 'utf8');
+      const exported = await run(executable, ['-Q', '-T', '-s', 'export.ys'], workspace, environment, { signal });
+      if (exported.code !== 0) return { ok: false, log: result.log + '\n' + exported.log, diagnostics: [] };
+      result.netlistText = await readFile(join(workspace, 'netlist.v'), 'utf8');
+    }
     return result;
   } catch (error) {
     const detail = errorMessage(error);
@@ -244,4 +293,169 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
   } finally {
     if (workspace) await rm(workspace, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+async function writeExternalSources(workspace: string, sources: Source[]) {
+  const copies = new Map<string, string>();
+  const inputs: string[] = [];
+  const sourceDirs: string[] = [];
+  for (const [index, source] of sources.entries()) {
+    const relative = (source.path ? overlayPath(source.path) : join('scratch', source.name || `source-${index}.sv`))
+      .replaceAll('\\', '/');
+    const path = join(workspace, relative);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, await memoryPaths(source, workspace, copies), 'utf8');
+    if (source.path) sourceDirs.push(dirname(source.path));
+    if (!/\.(svh|vh)$/i.test(source.name)) inputs.push(relative);
+  }
+  return { inputs, sourceDirs: [...new Set(sourceDirs)] };
+}
+
+function configuredTool(binDir: string | undefined, name: string, batchOnWindows = false) {
+  const directory = binDir?.trim();
+  const extension = process.platform === 'win32' ? (batchOnWindows ? '.bat' : '.exe') : '';
+  const fileName = name + extension;
+  return directory ? join(resolve(directory), fileName) : fileName;
+}
+
+function toolFailure(error: unknown, toolName: string, fallback: 'missingTools' | 'missingExternalTool' = 'missingExternalTool'): { ok: false; log: string; logMessage?: ReturnType<typeof message> } {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === 'ENOENT') return { ok: false, log: '', logMessage: message(fallback, { name: toolName }) };
+  const detail = errorMessage(error);
+  return { ok: false, log: typeof detail === 'string' ? detail : '', logMessage: typeof detail === 'string' ? undefined : detail };
+}
+
+export async function testbenchJob(sources: Source[], options: TestbenchOptions, signal?: AbortSignal): Promise<TestbenchResult> {
+  let workspace: string | undefined;
+  let toolName = '';
+  try {
+    if (!options.top || !/^[\w$]+$/.test(options.top)) return { ok: false, log: '', logMessage: message('invalidTop') };
+    workspace = await mkdtemp(join(tmpdir(), 'verilog-ide-tb-'));
+    const { inputs, sourceDirs } = await writeExternalSources(workspace, sources);
+    if (!inputs.length) return { ok: false, log: '', logMessage: message('noInputs') };
+    const includes = [...new Set([...options.includes, ...sourceDirs])];
+    const environment = environmentFor(options.backend === 'vivado' ? options.tools.vivadoBin : options.tools.iverilogBin);
+    const plusargs = options.plusargs.map(arg => arg.startsWith('+') ? arg : '+' + arg);
+    if (options.backend === 'vivado') {
+      const xvlog = configuredTool(options.tools.vivadoBin, 'xvlog', true);
+      const xelab = configuredTool(options.tools.vivadoBin, 'xelab', true);
+      const xsim = configuredTool(options.tools.vivadoBin, 'xsim', true);
+      const compileArgs = [...(options.standard === '1364-2005' ? [] : ['-sv'])];
+      for (const directory of includes) compileArgs.push('-i', directory);
+      for (const define of options.defines) compileArgs.push('-d', define);
+      compileArgs.push(...inputs);
+      toolName = 'xvlog';
+      const compile = await run(xvlog, compileArgs, workspace, environment, { signal, timeout: options.timeoutMs });
+      const commands = [`[xvlog] ${xvlog} ${compileArgs.join(' ')}`];
+      if (compile.code !== 0) return { ok: false, log: commands.join('\n') + '\n' + compile.log, command: commands[0] };
+      const snapshot = 'sim_' + options.top;
+      const elabArgs = ['-debug', 'typical', '-s', snapshot, options.top];
+      toolName = 'xelab';
+      const elab = await run(xelab, elabArgs, workspace, environment, { signal, timeout: options.timeoutMs });
+      commands.push(`[xelab] ${xelab} ${elabArgs.join(' ')}`);
+      if (elab.code !== 0) return { ok: false, log: commands.join('\n') + '\n' + compile.log + '\n' + elab.log, command: commands.join('\n') };
+      const simArgs = [snapshot, '-R', ...plusargs.flatMap(arg => ['-testplusarg', arg])];
+      toolName = 'xsim';
+      const sim = await run(xsim, simArgs, workspace, environment, { signal, timeout: options.timeoutMs });
+      commands.push(`[xsim] ${xsim} ${simArgs.join(' ')}`);
+      return { ok: sim.code === 0, log: commands.join('\n') + '\n' + compile.log + '\n' + elab.log + '\n' + sim.log, command: commands.join('\n') };
+    }
+    const iverilog = configuredTool(options.tools.iverilogBin, 'iverilog');
+    const vvp = configuredTool(options.tools.iverilogBin, 'vvp');
+    const compileArgs = [options.standard === '1364-2005' ? '-g2005' : '-g2012', '-s', options.top, '-o', 'sim.vvp'];
+    for (const directory of includes) compileArgs.push('-I' + directory);
+    for (const define of options.defines) compileArgs.push('-D' + define);
+    for (const parameter of options.parameters) compileArgs.push('-P' + (parameter.includes('.') ? parameter : `${options.top}.${parameter}`));
+    compileArgs.push(...inputs);
+    toolName = 'iverilog';
+    const compile = await run(iverilog, compileArgs, workspace, environment, { signal, timeout: options.timeoutMs });
+    const compileCommand = `[iverilog] ${iverilog} ${compileArgs.join(' ')}`;
+    if (compile.code !== 0) return { ok: false, log: compileCommand + '\n' + compile.log, command: compileCommand };
+    const simArgs = ['sim.vvp', ...plusargs];
+    toolName = 'vvp';
+    const sim = await run(vvp, simArgs, workspace, environment, { signal, timeout: options.timeoutMs });
+    const simCommand = `[vvp] ${vvp} ${simArgs.join(' ')}`;
+    return { ok: sim.code === 0, log: compileCommand + '\n' + compile.log + '\n' + simCommand + '\n' + sim.log, command: compileCommand + '\n' + simCommand };
+  } catch (error) {
+    return toolFailure(error, toolName);
+  } finally {
+    if (workspace) await rm(workspace, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function tclWord(value: string) {
+  const normalized = value.replaceAll('\\', '/');
+  return '{' + normalized.replaceAll('{', '\\{').replaceAll('}', '\\}') + '}';
+}
+
+export async function vivadoJob(sources: Source[], options: VivadoOptions, signal?: AbortSignal): Promise<VivadoResult> {
+  let workspace: string | undefined;
+  let toolName = 'vivado';
+  try {
+    const part = options.part.trim();
+    if (!part) return { ok: false, log: '', logMessage: message('missingVivadoPart') };
+    if (!options.top || !/^[\w$]+$/.test(options.top)) return { ok: false, log: '', logMessage: message('invalidTop') };
+    let sdcText = '';
+    if (options.sdc?.trim()) {
+      try { sdcText = await readFile(options.sdc.trim(), 'utf8'); }
+      catch { return { ok: false, log: '', logMessage: message('missingSdc') }; }
+    }
+    workspace = await mkdtemp(join(tmpdir(), 'verilog-ide-vivado-'));
+    const { inputs, sourceDirs } = await writeExternalSources(workspace, sources);
+    if (!inputs.length) return { ok: false, log: '', logMessage: message('noInputs') };
+    const includes = [...new Set([...options.includes, ...sourceDirs])];
+    const flags: string[] = [];
+    if (options.standard !== '1364-2005') flags.push('-sv');
+    for (const define of options.defines) flags.push('-define', tclWord(define));
+    if (includes.length) flags.push('-include_dirs', '[list ' + includes.map(tclWord).join(' ') + ']');
+    const files = '[list ' + inputs.map(tclWord).join(' ') + ']';
+    const script = [
+      'set_param general.maxThreads 4',
+      `read_verilog ${flags.join(' ')} ${files}`,
+      ...(sdcText ? [`read_xdc ${tclWord(options.sdc!.trim())}`] : []),
+      `synth_design -top ${tclWord(options.top)} -part ${tclWord(part)}`,
+      'opt_design',
+      'place_design',
+      'route_design',
+      'report_utilization -file utilization.rpt',
+      'report_timing_summary -delay_type min_max -report_unconstrained -file timing.rpt',
+      'write_verilog -force netlist.v',
+      'puts "VERILOG_IDE_VIVADO_DONE"',
+      'exit',
+    ].join('\n') + '\n';
+    await writeFile(join(workspace, 'run.tcl'), script, 'utf8');
+    const executable = configuredTool(options.tools.vivadoBin, 'vivado', true);
+    const args = ['-mode', 'batch', '-nojournal', '-nolog', '-source', 'run.tcl'];
+    const execution = await run(executable, args, workspace, environmentFor(options.tools.vivadoBin), { signal, timeout: options.timeoutMs });
+    const command = `[vivado] ${executable} ${args.join(' ')}`;
+    const readOptional = async (name: string) => { try { return await readFile(join(workspace!, name), 'utf8'); } catch { return undefined; } };
+    const utilization = await readOptional('utilization.rpt');
+    const timing = await readOptional('timing.rpt');
+    const netlist = await readOptional('netlist.v');
+    const ok = execution.code === 0 && (utilization !== undefined || timing !== undefined || execution.log.includes('VERILOG_IDE_VIVADO_DONE'));
+    return {
+      ok,
+      log: command + '\n' + script + '\n' + execution.log,
+      command,
+      utilization,
+      timing,
+      summary: utilization || timing ? summarizeVivado(utilization ?? '', timing ?? '', sdcText) : undefined,
+      netlist,
+      netlistName: `${options.top || 'design'}-vivado.v`,
+    };
+  } catch (error) {
+    return toolFailure(error, toolName);
+  } finally {
+    if (workspace) await rm(workspace, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function environmentFor(binDir?: string) {
+  const environment = { ...process.env };
+  const directory = binDir?.trim();
+  if (directory) {
+    for (const key of Object.keys(environment)) if (key.toUpperCase() === 'PATH') delete environment[key];
+    environment.PATH = [resolve(directory), process.env.PATH ?? ''].join(delimiter);
+  }
+  return environment;
 }

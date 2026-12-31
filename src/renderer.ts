@@ -8,7 +8,7 @@ import { errorMessage, getLocale, isEnglish, localeStorageKey, message, setLocal
 import type { Message, MessageKey } from './i18n';
 import { compile, formatValue, parseValue, radixShort } from './design';
 import type { Design, Part, Radix, Signal, Vector } from './design';
-import type { BuildOptions, Desktop, Diagnostic, OpenResult, ProjectConfig, Source } from './protocol';
+import type { BuildOptions, Desktop, Diagnostic, OpenResult, ProjectConfig, Source, VivadoResult } from './protocol';
 import { Schematic } from './schematic';
 import { bindPaletteEditor } from './palette-editor';
 import type { Frame, Request, VcdResult } from './sim-worker';
@@ -19,6 +19,7 @@ import { Waveform } from './wave';
 import { bindModulePath, createTab, fileKind, moduleRanges } from './source-editor';
 import { formatVerilog } from './formatter';
 import { extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
+import { quickFixesFor } from './quick-fixes';
 import { bindSynthesisSettings } from './synthesis-settings';
 import { bindWorkspace } from './workspace';
 
@@ -302,6 +303,41 @@ monaco.languages.registerDocumentFormattingEditProvider('verilog', {
     return [{ range: model.getFullModelRange(), text: formatted }];
   },
 });
+
+monaco.languages.registerCodeActionProvider('verilog', {
+  provideCodeActions(model: monaco.editor.ITextModel, _range: monaco.Range, context: monaco.languages.CodeActionContext) {
+    const actions: monaco.languages.CodeAction[] = [];
+    const seen = new Set<string>();
+    for (const marker of context.markers) {
+      if (!marker.message) continue;
+      const fixes = quickFixesFor(model.getValue(), {
+        line: marker.startLineNumber, column: marker.startColumn,
+        message: marker.message, code: typeof marker.code === 'string' ? marker.code : marker.code?.value,
+      });
+      for (const fix of fixes) {
+        const key = fix.titleKey + JSON.stringify(fix.titleValues ?? {}) + JSON.stringify(fix.edits);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const title = t(fix.titleKey, fix.titleValues ?? {});
+        actions.push({
+          title, kind: 'quickfix', isPreferred: fix.preferred,
+          diagnostics: [marker],
+          edit: {
+            edits: fix.edits.map(edit => ({
+              resource: model.uri,
+              versionId: model.getVersionId(),
+              textEdit: {
+                range: new monaco.Range(edit.startLine, edit.startColumn, edit.endLine, edit.endColumn),
+                text: edit.text,
+              },
+            })),
+          },
+        });
+      }
+    }
+    return { actions, dispose() {} };
+  },
+}, { providedCodeActionKinds: ['quickfix'] });
 
 // Monaco already contributes Cut, Copy and Paste to its editor context menu.
 for (const [command, label, order] of [
@@ -722,6 +758,7 @@ function updateMarkers(diagnostics: Diagnostic[]) {
     markers.push({
       startLineNumber: line, endLineNumber: line, startColumn: column,
       endColumn: word?.endColumn ?? column + 1, message, severity: markerSeverity[severity],
+      code: item.option ?? item.code, source: 'verilog-ide',
     });
     byFile.set(id, markers);
   }
@@ -765,6 +802,7 @@ const memory = memoryEditor({
     void synthesize(images);
   },
 });
+let activeSynthesisJob: string | undefined;
 async function synthesize(images?: BuildOptions['images']) {
   if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
   if (!images && memory.changed() && !window.confirm(t('memoryReset'))) {
@@ -775,15 +813,23 @@ async function synthesize(images?: BuildOptions['images']) {
   const currentOptions = settings.options;
   if (images) currentOptions.images = images;
   const started = revision;
+  const jobId = crypto.randomUUID();
+  activeSynthesisJob = jobId;
   synthesisBusy = true;
-  button('synthesize').disabled = true;
+  const synthLabel = button('synthesize').querySelector<HTMLElement>('[data-i18n]');
+  if (synthLabel) synthLabel.textContent = t('cancel');
   el('schematic').setAttribute('aria-busy', 'true');
   logMode = 'synth';
   status(message('synthRunning'));
   try {
-    const result = await window.desktop.hdl(snapshot(), currentOptions, false);
+    const result = await window.desktop.hdl(snapshot(), currentOptions, false, jobId);
     if (synthesisQueued) return;
     if (started !== revision) { status(message('synthInputsChanged')); return; }
+    if (!result.ok && result.logMessage && typeof result.logMessage !== 'string' && result.logMessage.key === 'jobCancelled') {
+      problems.setOutput(result);
+      status(message('synthCancelled'));
+      return;
+    }
     problems.setOutput(result);
     synthesisDiagnostics = result.diagnostics;
     refreshDiagnostics();
@@ -855,6 +901,9 @@ async function synthesize(images?: BuildOptions['images']) {
     status(detail, true);
   } finally {
     synthesisBusy = false;
+    activeSynthesisJob = undefined;
+    if (synthLabel) synthLabel.textContent = t('synthesize');
+    button('synthesize').disabled = false;
     if (synthesisQueued) {
       synthesisQueued = false;
       void synthesize();
@@ -862,7 +911,6 @@ async function synthesize(images?: BuildOptions['images']) {
       // A saved template can target a different level from the stale diagram.
       // Keep it selected so the user can fix and rerun a failed custom script.
       if (builtMode && buildRevision === revision && selectedMode !== builtMode) setModeTab(builtMode);
-      button('synthesize').disabled = false;
       el('schematic').setAttribute('aria-busy', 'false');
     }
   }
@@ -1982,6 +2030,174 @@ searchInput.onkeydown = event => {
   buttons[next].focus();
 };
 
+async function exportNetlist(format: 'verilog' | 'json') {
+  if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
+  if (synthesisBusy) { status(message('synthRunning'), true); return; }
+  const jobId = crypto.randomUUID();
+  status(message('exportingNetlist'));
+  try {
+    const result = await window.desktop.hdl(snapshot(), { ...settings.options, exportNetlist: format }, false, jobId);
+    problems.setOutput(result);
+    if (!result.ok || !result.netlistText) {
+      problems.show(result.diagnostics.length ? 'diagnostics' : 'log');
+      status(message('netlistExportFailed'), true);
+      return;
+    }
+    const name = (result.top || settings.options.top || 'design') + (format === 'verilog' ? '.v' : '.json');
+    const path = await window.desktop.saveText(name, result.netlistText);
+    if (path) status(message('netlistExported', { name: path.split(/[\\/]/).at(-1) ?? name }));
+  } catch (error) { status(errorMessage(error), true); }
+}
+
+const tbDialog = dialog('testbench-dialog');
+const vivadoDialog = dialog('vivado-dialog');
+let tbJob: string | undefined;
+let vivadoJob: string | undefined;
+let lastVivado: VivadoResult | undefined;
+
+function openTestbenchDialog() {
+  input('tb-top').value = settings.options.top || el('source-module').textContent || '';
+  el('tb-output').textContent = '';
+  button('tb-run').disabled = button('tb-close').disabled = false;
+  button('tb-cancel-run').hidden = true;
+  tbDialog.showModal();
+  input('tb-top').focus();
+  input('tb-top').select();
+}
+function openVivadoDialog() {
+  input('vivado-top').value = settings.options.top || el('source-module').textContent || '';
+  input('vivado-part-field').value = settings.vivadoTools.vivadoPart || '';
+  input('vivado-sdc').value = settings.vivadoTools.sdcFile || '';
+  el('vivado-output').textContent = '';
+  el('vivado-summary').replaceChildren();
+  el('vivado-summary').hidden = true;
+  button('vivado-save-netlist').hidden = true;
+  button('vivado-run').disabled = button('vivado-close').disabled = false;
+  button('vivado-cancel-run').hidden = true;
+  lastVivado = undefined;
+  vivadoDialog.showModal();
+  (input('vivado-part-field').value ? input('vivado-top') : input('vivado-part-field')).focus();
+}
+function renderVivadoSummary(summary: VivadoResult['summary']) {
+  const host = el('vivado-summary');
+  if (!summary) { host.replaceChildren(); host.hidden = true; return; }
+  const items: [MessageKey, string | number | undefined][] = [
+    ['vivadoLuts', summary.luts], ['vivadoRegisters', summary.registers],
+    ['vivadoDsps', summary.dsps], ['vivadoBrams', summary.brams],
+    ['vivadoWns', summary.wns], ['vivadoTns', summary.tns],
+    ['vivadoWhs', summary.whs], ['vivadoThs', summary.ths],
+    ['vivadoClockPeriod', summary.clockPeriod], ['vivadoFmax', summary.fmax],
+  ];
+  host.replaceChildren(...items.filter(([, value]) => value !== undefined).map(([key, value]) => {
+    const item = document.createElement('span');
+    item.textContent = t(key);
+    const strong = document.createElement('strong');
+    strong.textContent = typeof value === 'number' ? String(Math.round(value * 1000) / 1000) : String(value);
+    item.append(strong);
+    return item;
+  }));
+  host.hidden = !host.children.length;
+}
+async function runTestbench() {
+  if (tbJob) return;
+  const top = input('tb-top').value.trim();
+  if (!top) { input('tb-top').focus(); return; }
+  const jobId = crypto.randomUUID();
+  tbJob = jobId;
+  button('tb-run').disabled = button('tb-close').disabled = true;
+  button('tb-cancel-run').hidden = false;
+  el('tb-output').textContent = t('testbenchRunning');
+  status(message('testbenchRunning'));
+  try {
+    const result = await window.desktop.testbench(snapshot(), {
+      backend: select('tb-backend').value as 'iverilog' | 'vivado',
+      top,
+      standard: settings.options.standard,
+      includes: settings.options.includes,
+      defines: settings.options.defines,
+      parameters: settings.options.parameters,
+      plusargs: input('tb-plusargs').value.trim().split(/\s+/).filter(Boolean),
+      timeoutMs: Math.max(1, Math.min(600, input('tb-timeout').valueAsNumber || 30)) * 1000,
+      tools: settings.tools,
+    }, jobId);
+    const prefix = result.logMessage ? translate(result.logMessage) + '\n' : '';
+    el('tb-output').textContent = prefix + result.log;
+    const cancelled = result.logMessage && typeof result.logMessage !== 'string' && result.logMessage.key === 'jobCancelled';
+    if (cancelled) status(message('jobCancelled'));
+    else status(result.ok ? message('testbenchDone') : message('testbenchFailed'), !result.ok);
+  } catch (error) {
+    el('tb-output').textContent = translate(errorMessage(error));
+    status(errorMessage(error), true);
+  } finally {
+    tbJob = undefined;
+    button('tb-run').disabled = button('tb-close').disabled = false;
+    button('tb-cancel-run').hidden = true;
+  }
+}
+async function runVivado() {
+  if (vivadoJob) return;
+  const top = input('vivado-top').value.trim();
+  const part = input('vivado-part-field').value.trim();
+  if (!top) { input('vivado-top').focus(); return; }
+  if (!part) { input('vivado-part-field').focus(); return; }
+  const jobId = crypto.randomUUID();
+  vivadoJob = jobId;
+  lastVivado = undefined;
+  button('vivado-run').disabled = button('vivado-close').disabled = true;
+  button('vivado-cancel-run').hidden = false;
+  button('vivado-save-netlist').hidden = true;
+  el('vivado-summary').replaceChildren();
+  el('vivado-summary').hidden = true;
+  el('vivado-output').textContent = t('vivadoRunning');
+  status(message('vivadoRunning'));
+  try {
+    const result = await window.desktop.vivado(snapshot(), {
+      top, part,
+      sdc: input('vivado-sdc').value.trim() || undefined,
+      standard: settings.options.standard,
+      includes: settings.options.includes,
+      defines: settings.options.defines,
+      tools: settings.tools,
+      timeoutMs: 15 * 60 * 1000,
+    }, jobId);
+    lastVivado = result;
+    const prefix = result.logMessage ? translate(result.logMessage) + '\n' : '';
+    const reports = [
+      result.utilization ? '\n[utilization.rpt]\n' + result.utilization : '',
+      result.timing ? '\n[timing.rpt]\n' + result.timing : '',
+    ].join('');
+    el('vivado-output').textContent = prefix + result.log + reports;
+    renderVivadoSummary(result.summary);
+    button('vivado-save-netlist').hidden = !result.netlist;
+    const cancelled = result.logMessage && typeof result.logMessage !== 'string' && result.logMessage.key === 'jobCancelled';
+    if (cancelled) status(message('jobCancelled'));
+    else status(result.ok ? message('vivadoDone') : message('vivadoFailed'), !result.ok);
+  } catch (error) {
+    el('vivado-output').textContent = translate(errorMessage(error));
+    status(errorMessage(error), true);
+  } finally {
+    vivadoJob = undefined;
+    button('vivado-run').disabled = button('vivado-close').disabled = false;
+    button('vivado-cancel-run').hidden = true;
+  }
+}
+el('testbench-form').onsubmit = event => { event.preventDefault(); void runTestbench(); };
+el('vivado-form').onsubmit = event => { event.preventDefault(); void runVivado(); };
+button('tb-cancel-run').onclick = () => { if (tbJob) void window.desktop.cancelJob(tbJob); };
+button('vivado-cancel-run').onclick = () => { if (vivadoJob) void window.desktop.cancelJob(vivadoJob); };
+button('tb-close').onclick = () => tbDialog.close();
+button('vivado-close').onclick = () => vivadoDialog.close();
+button('vivado-pick-sdc').onclick = async () => {
+  const path = await window.desktop.pickFile(['sdc', 'xdc', 'tcl']);
+  if (path && vivadoDialog.open) input('vivado-sdc').value = path;
+};
+button('vivado-save-netlist').onclick = async () => {
+  if (!lastVivado?.netlist) return;
+  const name = lastVivado.netlistName || 'netlist.v';
+  const path = await window.desktop.saveText(name, lastVivado.netlist);
+  if (path) status(message('saveNetlistDone', { name: path.split(/[\\/]/).at(-1) ?? name }));
+};
+
 for (const item of document.querySelectorAll<HTMLButtonElement>('#file-menu [data-action]')) {
   item.onclick = () => {
     el('file-menu').hidePopover();
@@ -1991,6 +2207,10 @@ for (const item of document.querySelectorAll<HTMLButtonElement>('#file-menu [dat
       case 'open-folder': openFolderDialog(); break;
       case 'save': void save(); break;
       case 'save-as': void save(true); break;
+      case 'testbench': openTestbenchDialog(); break;
+      case 'vivado': openVivadoDialog(); break;
+      case 'export-verilog': void exportNetlist('verilog'); break;
+      case 'export-json': void exportNetlist('json'); break;
     }
   };
 }
@@ -2075,7 +2295,18 @@ function setModeTab(mode: BuildOptions['mode']) {
   selectMode(mode);
   if (focusTab) button('mode-' + mode).focus();
 }
-on('synthesize', 'click', () => { workspace.showSplit(); void synthesize(); });
+on('synthesize', 'click', () => {
+  if (synthesisBusy) {
+    if (activeSynthesisJob) {
+      synthesisQueued = false;
+      status(message('synthCancelled'));
+      void window.desktop.cancelJob(activeSynthesisJob);
+    }
+    return;
+  }
+  workspace.showSplit();
+  void synthesize();
+});
 on('signal-filter', 'input', renderInspector);
 on('rewind', 'click', () => { stop(); seek(0); });
 on('step', 'click', () => seek(cursor + 1));

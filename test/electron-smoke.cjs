@@ -2224,6 +2224,33 @@ endmodule`);
   await wait("document.querySelector('.suggest-widget')?.textContent.includes('always_ff')", 'Verilog completion suggestions appear');
   await key('Escape');
   console.log('OK Verilog completion suggests always_ff');
+  ipcMain.removeHandler('testbench');
+  ipcMain.handle('testbench', async () => ({ ok: true, log: '[iverilog] fake\nsim-ok', command: '' }));
+  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=testbench]').click()");
+  await evaluate("document.getElementById('tb-top').value='project_top'; document.getElementById('tb-run').click()");
+  await wait("document.getElementById('tb-output').textContent.includes('sim-ok')", 'testbench dialog output');
+  await evaluate("document.getElementById('tb-close').click()");
+  ipcMain.removeHandler('vivado');
+  ipcMain.handle('vivado', async () => ({
+    ok: true, log: 'vivado ok', utilization: '| Slice LUTs | 12 |', timing: '| WNS(ns) |',
+    summary: { luts: 12, registers: 7, bram: 1, wns: -0.1, clockPeriod: 10, fmax: 99 },
+    netlist: 'module project_top; endmodule', netlistName: 'project_top-vivado.v',
+  }));
+  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=vivado]').click()");
+  await evaluate("document.getElementById('vivado-top').value='project_top'; document.getElementById('vivado-part-field').value='xc7a35tcpg236-1'; document.getElementById('vivado-run').click()");
+  await wait("document.getElementById('vivado-summary').textContent.includes('99') && !document.getElementById('vivado-save-netlist').hidden", 'Vivado summary and netlist button');
+  ipcMain.removeHandler('saveText');
+  ipcMain.handle('saveText', async () => 'C:\\tmp\\saved.v');
+  await evaluate("document.getElementById('vivado-save-netlist').click()");
+  await wait("document.getElementById('status').textContent.includes('saved.v')", 'save Vivado netlist');
+  await evaluate("document.getElementById('vivado-close').click()");
+  ipcMain.removeHandler('hdl');
+  ipcMain.handle('hdl', async (_event, _sources, options) => options.exportNetlist ? {
+    ok: true, log: '', diagnostics: [], top: 'project_top', netlistText: 'module project_top; endmodule',
+  } : { ok: false, log: '', diagnostics: [] });
+  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=export-verilog]').click()");
+  await wait("document.getElementById('status').textContent.includes('saved.v')", 'export netlist saves file');
+  console.log('OK testbench, Vivado report dialogs and netlist export work');
   clearTimeout(timeout);
   console.log('OK Electron UI: editor, live lint, synthesis, schematic input, stepping and historical edit');
   app.exit();

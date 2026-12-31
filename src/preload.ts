@@ -17,6 +17,11 @@ const desktop: Desktop = {
   deletePath: path => ipcRenderer.invoke('deletePath', path),
   statFiles: paths => ipcRenderer.invoke('statFiles', paths),
   pathForFile: file => webUtils.getPathForFile(file),
-  hdl: (sources, options, lint) => ipcRenderer.invoke('hdl', sources, options, lint),
+  hdl: (sources, options, lint, jobId) => ipcRenderer.invoke('hdl', sources, options, lint, jobId),
+  cancelJob: jobId => ipcRenderer.invoke('cancelJob', jobId),
+  testbench: (sources, options, jobId) => ipcRenderer.invoke('testbench', sources, options, jobId),
+  vivado: (sources, options, jobId) => ipcRenderer.invoke('vivado', sources, options, jobId),
+  saveText: (name, text) => ipcRenderer.invoke('saveText', name, text),
+  pickFile: extensions => ipcRenderer.invoke('pickFile', extensions),
 };
 contextBridge.exposeInMainWorld('desktop', desktop);

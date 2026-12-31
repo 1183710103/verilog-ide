@@ -44,6 +44,11 @@
       <button type="button" role="menuitem" data-action="save" data-i18n="save"></button>
       <button type="button" role="menuitem" data-action="save-as" data-i18n="saveAs"></button>
       <hr>
+      <button type="button" role="menuitem" data-action="testbench" data-i18n="runTestbench"></button>
+      <button type="button" role="menuitem" data-action="vivado" data-i18n="vivadoRun"></button>
+      <button type="button" role="menuitem" data-action="export-verilog" data-i18n="exportNetlistVerilog"></button>
+      <button type="button" role="menuitem" data-action="export-json" data-i18n="exportNetlistJson"></button>
+      <hr>
       <div class="menu-label" data-i18n="recent"></div>
       <div id="recent-list"></div>
       <hr>
@@ -312,6 +317,49 @@
       <div class="dialog-actions"><button type="button" id="search-close" commandfor="search-dialog" command="close" data-i18n="close"></button></div>
     </form>
   </dialog>
+  <dialog id="testbench-dialog" class="tool-dialog job-dialog" aria-labelledby="tb-title">
+    <form method="dialog" id="testbench-form">
+      <h2 id="tb-title"><span data-i18n="testbenchTitle"></span></h2>
+      <div class="tool-body job-body">
+        <div class="tool-pair">
+          <label><span data-i18n="testbenchSimulator"></span><select id="tb-backend"><option value="iverilog">Icarus Verilog</option><option value="vivado">Vivado xsim</option></select></label>
+          <label><span data-i18n="testbenchTop"></span><input id="tb-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
+        </div>
+        <div class="tool-pair">
+          <label><span data-i18n="testbenchPlusargs"></span><input id="tb-plusargs" spellcheck="false" placeholder="+TEST +SEED=1"></label>
+          <label><span data-i18n="testbenchTimeout"></span><input id="tb-timeout" type="number" min="1" max="600" value="30" required></label>
+        </div>
+        <pre id="tb-output" class="job-output" tabindex="0"></pre>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="tb-cancel-run" hidden data-i18n="cancel"></button>
+        <button type="button" id="tb-close" commandfor="testbench-dialog" command="close" data-i18n="close"></button>
+        <button type="submit" id="tb-run" class="primary" data-i18n="run"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="vivado-dialog" class="tool-dialog job-dialog" aria-labelledby="vivado-title">
+    <form method="dialog" id="vivado-form">
+      <h2 id="vivado-title"><span data-i18n="vivadoTitle"></span></h2>
+      <div class="tool-body job-body">
+        <div class="tool-pair">
+          <label><span data-i18n="vivadoTop"></span><input id="vivado-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
+          <label><span data-i18n="vivadoPart"></span><input id="vivado-part-field" required spellcheck="false" placeholder="xc7a35tcpg236-1"></label>
+        </div>
+        <label><span data-i18n="sdcFile"></span>
+          <div class="tool-path"><input id="vivado-sdc" spellcheck="false" autocomplete="off"><button type="button" id="vivado-pick-sdc" data-i18n="browse"></button></div>
+        </label>
+        <div class="job-summary" id="vivado-summary" hidden></div>
+        <pre id="vivado-output" class="job-output" tabindex="0"></pre>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="vivado-save-netlist" hidden data-i18n="saveNetlist"></button>
+        <button type="button" id="vivado-cancel-run" hidden data-i18n="cancel"></button>
+        <button type="button" id="vivado-close" commandfor="vivado-dialog" command="close" data-i18n="close"></button>
+        <button type="submit" id="vivado-run" class="primary" data-i18n="run"></button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <form method="dialog" id="settings-form" autocomplete="off">
       <h2 id="settings-title">
@@ -365,6 +413,23 @@
         <textarea id="includes" rows="4" spellcheck="false" data-i18n-title="includesHint" data-i18n-placeholder="directoryPerLine"></textarea>
         <label data-i18n-title="definesHint"><span data-i18n="macros"></span> <code>-D</code><textarea id="defines" rows="3" spellcheck="false" data-i18n-placeholder="macroExample"></textarea></label>
         <label data-i18n-title="parametersHint"><span data-i18n="parameterOverrides"></span> <code>-G</code><textarea id="parameters" rows="3" spellcheck="false" data-i18n-placeholder="parameterExample"></textarea></label>
+        <div class="external-tools">
+          <h3 data-i18n="externalTools"></h3>
+          <label data-i18n-title="iverilogHint"><span data-i18n="iverilogBin"></span>
+            <div class="tool-path"><input id="iverilog-bin" spellcheck="false" autocomplete="off"><button type="button" id="pick-iverilog-bin" data-i18n="browse"></button></div>
+            <small data-i18n="iverilogHint"></small>
+          </label>
+          <label data-i18n-title="vivadoHint"><span data-i18n="vivadoBin"></span>
+            <div class="tool-path"><input id="vivado-bin" spellcheck="false" autocomplete="off"><button type="button" id="pick-vivado-bin" data-i18n="browse"></button></div>
+            <small data-i18n="vivadoHint"></small>
+          </label>
+          <div class="tool-pair">
+            <label data-i18n-title="vivadoPartHint"><span data-i18n="vivadoPart"></span><input id="vivado-part" spellcheck="false" autocomplete="off" placeholder="xc7a35tcpg236-1"></label>
+            <label data-i18n-title="sdcHint"><span data-i18n="sdcFile"></span>
+              <div class="tool-path"><input id="sdc-file" spellcheck="false" autocomplete="off"><button type="button" id="pick-sdc" data-i18n="browse"></button></div>
+            </label>
+          </div>
+        </div>
       </section>
       <section id="lint-settings" role="tabpanel" aria-labelledby="lint-tab" hidden>
         <div class="lint-controls">

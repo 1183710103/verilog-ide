@@ -36,6 +36,23 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 - Hover over keywords, system tasks or declarations for descriptions and signatures; signature help appears inside system task argument lists.
 - The log panel supports filtering and exporting the current log. The waveform toolbar exports all design signals over the simulation duration as a VCD file.
 
+## External tools: behavioral simulation, Vivado timing and netlist export
+
+Configure local tool directories under **Synthesis & lint settings** → **Paths and parameters** → **External tools**. Windows and Linux use the same UI; the app automatically uses `.exe` or `.bat` suffixes on Windows.
+
+- **Icarus Verilog bin directory**: contains `iverilog` and `vvp` (`iverilog.exe`, `vvp.exe` on Windows). Used for behavioral SystemVerilog testbench simulation. Leave empty to search `PATH`.
+- **Vivado bin directory**: contains `vivado`, `xvlog`, `xelab` and `xsim` (`.bat` files on Windows). Used for behavioral xsim simulation and for Vivado synthesis, implementation, utilization and timing reports. Leave empty to search `PATH`.
+- **Vivado part**: for example `xc7a35tcpg236-1`.
+- **SDC constraint file**: used by Vivado synthesis and implementation. The flow still runs when empty, but timing is reported as unconstrained.
+
+From the **File** menu:
+
+- **Run testbench simulation...**: choose Icarus Verilog or Vivado xsim, enter the testbench top, plusargs and timeout. The job can be cancelled. Output includes compile commands, run commands and `$display` output.
+- **Vivado synthesis and timing report...**: runs synthesis, place and route, displays utilization (LUTs, registers, BRAM, DSP) and timing summary (WNS, TNS, WHS, THS, Fmax estimated from the SDC clock period), and can save the Vivado netlist.
+- **Export netlist (Verilog) / (JSON)**: reruns synthesis with the current settings and saves the gate-level netlist.
+- While synthesis is running, the title-bar **Synthesize** button becomes **Cancel** and aborts the Yosys job; Icarus, xsim and Vivado jobs can also be cancelled.
+- Diagnostics with fixes show a lightbulb / **Quick Fix** context action, including inserting a missing semicolon, appending `endmodule`, adding a `default` case item, adding a `timescale` directive and declaring an undeclared identifier as `logic`.
+
 ## Windows notes
 
 - The workbench handles native Windows paths for the file tree, recent projects, project configuration, VCD export and external-change detection. Backslashes can be typed in relative-path dialogs; project configuration stores portable paths.

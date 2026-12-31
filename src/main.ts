@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hdlJob } from './backend';
+import { hdlJob, testbenchJob, vivadoJob } from './backend';
 import { hdlExtensions, isHdlFile, readFolder, readSource } from './folder';
 import type { Desktop, FileStat, OpenResult, ProjectConfig, Source } from './protocol';
 
@@ -47,6 +47,13 @@ async function openPaths(paths: string[]): Promise<OpenResult> {
     failed: results.flatMap(result => result.failed),
     root,
   };
+}
+
+const activeJobs = new Map<string, AbortController>();
+function runCancellable<T>(jobId: string | undefined, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  if (jobId) activeJobs.set(jobId, controller);
+  return task(controller.signal).finally(() => { if (jobId) activeJobs.delete(jobId); });
 }
 
 function message<K extends Exclude<keyof Desktop, 'onFilesAvailable' | 'pathForFile'>>(name: K, handler: Desktop[K]) {
@@ -190,7 +197,23 @@ function openWorkbench() {
     }));
     return Object.fromEntries(entries) as Record<string, FileStat | null>;
   });
-  message('hdl', (sources, options, lint) => hdlJob(sources, options, lint, join(process.resourcesPath, 'toolchain')));
+  message('hdl', (sources, options, lint, jobId) => runCancellable(jobId, signal => hdlJob(sources, options, lint, join(process.resourcesPath, 'toolchain'), signal)));
+  message('cancelJob', async jobId => { activeJobs.get(jobId)?.abort(); });
+  message('testbench', (sources, options, jobId) => runCancellable(jobId, signal => testbenchJob(sources, options, signal)));
+  message('vivado', (sources, options, jobId) => runCancellable(jobId, signal => vivadoJob(sources, options, signal)));
+  message('saveText', async (name, text) => {
+    const { filePath } = await dialog.showSaveDialog(window, { defaultPath: name });
+    if (!filePath) return undefined;
+    await writeFile(filePath, text, 'utf8');
+    return filePath;
+  });
+  message('pickFile', async extensions => {
+    const chosen = await dialog.showOpenDialog(window, {
+      properties: ['openFile'],
+      filters: extensions?.length ? [{ name: 'Files', extensions }] : undefined,
+    });
+    return chosen.filePaths[0];
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   void window.loadURL('verilog-ide://workbench/index.html');
