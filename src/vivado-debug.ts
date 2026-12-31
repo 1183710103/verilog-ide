@@ -71,7 +71,7 @@ export function debugCommandBody(session: Pick<DebugSession, 'breakpoints' | 're
     case 'getValue': return `get_value ${tclWord(command.path)}`;
     case 'getValues': {
       const words = command.paths.map(path => tclWord(path)).join(' ');
-      return `set __vals {}; foreach __p [list ${words}] { lappend __vals [get_value $__p] }; join $__vals "|"`;
+      return `set __vals {}; foreach __p [list ${words}] { if {[catch {get_value $__p} __v]} { lappend __vals "?" } else { lappend __vals $__v } }; join $__vals "|"`;
     }
     case 'listSignals': return 'join [get_objects -r *] "|"';
   }

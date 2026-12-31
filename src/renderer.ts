@@ -2945,6 +2945,38 @@ async function loadDebugSignalList() {
   }));
   if (options.length) status(message('debugSignalsLoaded', { count: options.length }));
 }
+async function autoPopulateDebugWatch() {
+  if (!debugSession || debugWatch.length) return;
+  const top = select('debug-top').value.trim();
+  if (!top || !debugSignalObjects.length) return;
+  const normalized = debugSignalObjects.map(path => {
+    const value = path.replaceAll('\\', '/').replace(/^\/+/, '');
+    return '/' + value;
+  });
+  const prefixes = new Set<string>();
+  for (const path of normalized) {
+    const segments = path.split('/').filter(Boolean);
+    const index = segments.indexOf(top);
+    if (index >= 0) prefixes.add('/' + segments.slice(0, index + 1).join('/') + '/');
+  }
+  if (!prefixes.size) prefixes.add(`/${top}/`);
+  const candidates = [...new Set(normalized.filter(path =>
+    [...prefixes].some(prefix => path.startsWith(prefix) && path.slice(prefix.length).replace(/\/$/, '').split('/').length === 1) &&
+    !/\[\d+\]$/.test(path)
+  ))].slice(0, 20);
+  if (!candidates.length) return;
+  try {
+    const response = await window.desktop.vivadoDebugCommand(debugSession, { type: 'getValues', paths: candidates });
+    if (response.ok && response.value !== undefined) {
+      const values = response.value.split('|');
+      candidates.forEach((path, index) => { if (values[index] !== undefined && values[index] !== '?') debugWatch.push(path); });
+    }
+  } catch { /* Leave the watch list empty if object listing fails. */ }
+  if (debugWatch.length) {
+    renderDebugWatch();
+    setDebugControls();
+  }
+}
 function signalPathCandidates(token: string, model: monaco.editor.ITextModel, position: monaco.Position) {
   const top = select('debug-top').value.trim() || settings.vivadoTools.simTop || settings.options.top || '';
   const offset = model.getOffsetAt(position);
@@ -3080,6 +3112,7 @@ button('debug-start').onclick = async () => {
       if (response?.ok) appendDebugOutput(`[add_bp] ${file}:${bp.line}${bp.condition ? ' [' + bp.condition + ']' : ''} -> ${response.value || 'ok'}`);
     }
     await loadDebugSignalList();
+    await autoPopulateDebugWatch();
     await refreshDebugTime();
     await refreshDebugValues();
     if (inspector === 'debug') renderInspector();
