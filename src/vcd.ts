@@ -8,6 +8,7 @@ export interface VcdChange {
 export interface VcdSignal {
   id: string;
   name: string;
+  path: string[];
   width: number;
   changes: VcdChange[];
 }
@@ -88,7 +89,7 @@ export function parseVcd(source: string): VcdData {
       if (tokens[index] === '$end') index++;
       if (!code || byCode.has(code)) continue;
       const signal: VcdSignal = {
-        id: code, name: [...scopes, ref].join('.'), width, changes: [],
+        id: code, name: [...scopes, ref].join('.'), path: [...scopes], width, changes: [],
       };
       signals.push(signal);
       byCode.set(code, signal);

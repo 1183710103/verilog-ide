@@ -7,7 +7,7 @@ import './style.css';
 import { errorMessage, getLocale, isEnglish, localeStorageKey, message, setLocale, startupLocale, t, translate } from './i18n';
 import type { Message, MessageKey } from './i18n';
 import { compile, formatValue, parseValue, radixShort } from './design';
-import type { Design, Logic, Part, Radix, Signal, Vector } from './design';
+import type { Design, Logic, Part, Radix, Scope, Signal, Vector } from './design';
 import type { BuildOptions, Desktop, Diagnostic, OpenResult, ProjectConfig, Source, VivadoResult } from './protocol';
 import { Schematic } from './schematic';
 import { bindPaletteEditor } from './palette-editor';
@@ -2218,30 +2218,47 @@ function displayVcd(text: string, fileName: string, baseDesign?: Design) {
   const signals: Signal[] = [];
   const waves: Frame['waves'] = {};
   let addedBits = 0;
+  const vcdRootSegment = `VCD · ${fileName}`;
+  const vcdRootId = JSON.stringify([vcdRootSegment]);
+  const vcdScopes = new Map<string, Scope>();
+  const rootScope: Scope = { id: vcdRootId, label: vcdRootSegment, parts: [], signalIds: [] };
+  vcdScopes.set(vcdRootId, rootScope);
+  function vcdScope(path: string[]) {
+    let segments = [vcdRootSegment, ...path];
+    let id = JSON.stringify(segments);
+    let scope = vcdScopes.get(id);
+    if (scope) return scope;
+    const parentId = JSON.stringify(segments.slice(0, -1));
+    let parent = vcdScopes.get(parentId);
+    if (!parent) { parent = vcdScope(path.slice(0, -1)); vcdScopes.set(JSON.stringify([vcdRootSegment, ...path.slice(0, -1)]), parent); }
+    const label = segments.at(-1)!;
+    scope = { id, label, parts: [], signalIds: [] };
+    vcdScopes.set(id, scope);
+    return scope;
+  }
   data.signals.forEach((item, index) => {
     const bits = Array.from({ length: item.width }, (_, bit) => offset + addedBits + bit);
     addedBits += item.width;
-    const id = JSON.stringify(['vcd', String(index), item.name]);
+    const segments = item.path && item.path.length ? item.path : item.name.split('.').slice(0, -1);
+    const leaf = item.name.split('.').at(-1) ?? item.name;
+    const id = JSON.stringify(['vcd', String(index), leaf]);
     signals.push({
       id, name: item.name, bits, width: item.width,
-      clock: /(?:^|[._])(clk|clock)(?:$|[._0-9])/i.test(item.name),
+      clock: /(?:^|[._])(clk|clock)(?:$|[._0-9])/i.test(leaf),
       editable: false, signed: false,
     });
     waves[id] = item.changes.map(change => ({ time: change.time, value: change.value }));
+    const scope = vcdScope(segments);
+    scope.signalIds.push(id);
   });
-  const scopeId = JSON.stringify(['vcd-root', fileName]);
   let nextDesign: Design;
   let rootScopeId: string;
   if (baseDesign) {
-    const vcdScopeId = JSON.stringify([...JSON.parse(baseDesign.root), `VCD · ${fileName}`]);
     nextDesign = {
       ...baseDesign,
       signals: [...baseDesign.signals, ...signals],
-      scopes: [...baseDesign.scopes, { id: vcdScopeId, label: `VCD · ${fileName}`, parts: [], signalIds: signals.map(signal => signal.id) }],
       bitCount: offset + addedBits,
     };
-    // Map testbench/RTL signals in the VCD to the synthesized schematic
-    // signals by hierarchical suffix, so the schematic still shows live values.
     for (const designSignal of baseDesign.signals) {
       if (!designSignal.bits) continue;
       const matches = data.signals
@@ -2254,12 +2271,14 @@ function displayVcd(text: string, fileName: string, baseDesign?: Design) {
     rootScopeId = baseDesign.root;
   } else {
     nextDesign = {
-      root: scopeId,
-      scopes: [{ id: scopeId, label: fileName, parts: [], signalIds: signals.map(signal => signal.id) }],
+      root: vcdRootId,
+      scopes: [rootScope],
       signals, cells: [], constants: [], initial: new Map(), bitCount: addedBits,
     };
-    rootScopeId = scopeId;
+    rootScopeId = vcdRootId;
   }
+  // Build a clean, nested VCD-only signal tree for external simulation.
+  const treeDesign: Design = { ...nextDesign, root: vcdRootId, scopes: [...vcdScopes.values()] };
   const endTime = Math.max(1, data.endTime);
   const external: Frame = { version: -1, computed: endTime, cursor: 0, values: [], waves };
   external.values = sampleExternalValues(nextDesign, external, 0);
@@ -2267,13 +2286,13 @@ function displayVcd(text: string, fileName: string, baseDesign?: Design) {
   externalSimulation = true;
   externalFrame = external;
   design = nextDesign;
-  resetSignalTree(nextDesign);
+  resetSignalTree(treeDesign);
   memory.load(nextDesign.memories ?? [], undefined);
   probes.clear(); displayRadices.clear(); cellDelays.clear(); clockOverrides.clear();
-  const depths = signals.map(signal => signal.name.split('.').length);
+  const depths = data.signals.map(item => Math.max(1, item.path.length));
   const minDepth = Math.min(...depths);
-  let preferred = signals.filter((_, index) => depths[index] <= minDepth + 1);
-  if (preferred.length < Math.min(4, signals.length)) preferred = signals.filter((_, index) => depths[index] <= minDepth + 2);
+  let preferred = signals.filter((_, index) => depths[index] <= minDepth);
+  if (preferred.length < Math.min(4, signals.length)) preferred = signals.filter((_, index) => depths[index] <= minDepth + 1);
   watched = new Set(preferred.slice(0, 24).map(signal => signal.id));
   if (!watched.size) watched = new Set(signals.slice(0, 16).map(signal => signal.id));
   scopes = [rootScopeId];
@@ -2300,7 +2319,6 @@ function displayVcd(text: string, fileName: string, baseDesign?: Design) {
   workspace.showSplit();
   status(message('vcdLoaded', { name: fileName }));
 }
-
 async function openVcdFile() {
   const path = await window.desktop.pickFile(['vcd']);
   if (!path) return;
@@ -2670,7 +2688,10 @@ button('debug-bp-add').onclick = async () => {
   renderDebugBreakpoints();
   if (debugSession && openFile) {
     const response = await runDebugCommand({ type: 'addBreakpoint', file: breakpointFile(breakpoints[breakpoints.length - 1]), line, condition });
-    if (response?.ok) status(message('debugBreakpointAdded', { file: file.split(/[\\/]/).at(-1) ?? file, line }));
+    if (response?.ok) {
+      appendDebugOutput(`[add_bp] ${breakpointFile(breakpoints[breakpoints.length - 1])}:${line}${condition ? ' [' + condition + ']' : ''} -> ${response.value || 'ok'}`);
+      status(message('debugBreakpointAdded', { file: file.split(/[\\/]/).at(-1) ?? file, line }));
+    }
   }
 };
 button('debug-bp-clear').onclick = () => {
@@ -2712,7 +2733,9 @@ button('debug-start').onclick = async () => {
     }
     debugSession = result.sessionId;
     for (const bp of breakpoints) {
-      await runDebugCommand({ type: 'addBreakpoint', file: breakpointFile(bp), line: bp.line, condition: bp.condition });
+      const file = breakpointFile(bp);
+      const response = await runDebugCommand({ type: 'addBreakpoint', file, line: bp.line, condition: bp.condition });
+      if (response?.ok) appendDebugOutput(`[add_bp] ${file}:${bp.line}${bp.condition ? ' [' + bp.condition + ']' : ''} -> ${response.value || 'ok'}`);
     }
     await loadDebugSignalList();
     await refreshDebugTime();
