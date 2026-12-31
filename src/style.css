@@ -1180,3 +1180,21 @@ dialog input[role="switch"]:checked::before { margin-left: auto; background: #11
 @container titlebar (width < 1000px) {
   #simulator-backend { max-width: 82px; padding-inline: 4px; }
 }
+
+#debug-pane { padding: 8px; gap: 7px; overflow: auto; scrollbar-width: thin; }
+#debug-pane label { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
+#debug-pane input, #debug-pane select, #debug-pane button { min-height: 27px; font-size: 12px; }
+#debug-pane input { min-width: 0; width: 100%; padding: 3px 6px; }
+#debug-pane .debug-pane-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+#debug-pane .debug-time { margin-left: 0; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; }
+#debug-pane .debug-time output { font-size: 12px; }
+#debug-pane .debug-controls { gap: 4px; }
+#debug-pane .debug-controls button { min-height: 28px; padding-inline: 8px; }
+#debug-pane .debug-watch-head button, #debug-pane .debug-bps-head button { min-height: 24px; font-size: 11px; padding: 1px 6px; }
+#debug-pane .debug-bps { max-height: 78px; }
+#debug-pane .debug-bps li { padding: 3px 6px; font-size: 10px; }
+#debug-pane .debug-bp-grid { grid-template-columns: minmax(0, 1fr) 54px; gap: 5px; }
+#debug-pane #debug-bp-condition { grid-column: 1 / -1; }
+#debug-pane #debug-bp-add { grid-column: 1 / -1; min-height: 27px; }
+#debug-pane .debug-watch-table-wrap { max-height: 130px; }
+#debug-pane .job-output { min-height: 90px; max-height: 190px; font-size: 11px; }

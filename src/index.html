@@ -203,6 +203,7 @@
                 <button id="show-signals" role="tab" aria-controls="signal-pane" aria-selected="true" data-i18n="signals"></button>
                 <button id="show-parts" role="tab" aria-controls="part-pane" aria-selected="false" tabindex="-1" data-i18n="parts"></button>
                 <button id="show-memory" role="tab" aria-controls="memory-pane" aria-selected="false" tabindex="-1" data-i18n="memories"></button>
+                <button id="show-debug" role="tab" aria-controls="debug-pane" aria-selected="false" tabindex="-1" data-i18n="debugTab"></button>
               </div>
               <output id="inspector-count"></output>
             </div>
@@ -231,6 +232,48 @@
               </div>
             </div>
             <div id="memory-pane" role="tabpanel" aria-labelledby="show-memory" hidden></div>
+            <div id="debug-pane" role="tabpanel" aria-labelledby="show-debug" hidden>
+              <label><span data-i18n="testbenchTop"></span><input id="debug-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
+              <div class="debug-pane-row">
+                <label><span data-i18n="debugRunTimeShort"></span><input id="debug-run-time" spellcheck="false" placeholder="10ns"></label>
+                <span class="debug-time"><span data-i18n="debugTimeShort"></span><output id="debug-time">—</output></span>
+              </div>
+              <div class="debug-controls">
+                <button type="button" id="debug-start" class="primary" data-i18n="debugStart"></button>
+                <button type="button" id="debug-run" disabled data-i18n="debugRun"></button>
+                <button type="button" id="debug-step" disabled data-i18n="debugStep"></button>
+                <button type="button" id="debug-restart" disabled data-i18n="debugRestart"></button>
+                <button type="button" id="debug-stop" disabled data-i18n="debugStop"></button>
+              </div>
+              <div class="debug-watch-head">
+                <span data-i18n="debugWatchedSignals"></span>
+                <button type="button" id="debug-read-value" disabled data-i18n="debugRefreshValues"></button>
+              </div>
+              <div class="debug-signal-row">
+                <input id="debug-signal-path" list="debug-signal-list" spellcheck="false" data-i18n-placeholder="debugSignalPath">
+                <datalist id="debug-signal-list"></datalist>
+                <button type="button" id="debug-add-watch" data-i18n="debugAddWatch"></button>
+              </div>
+              <div class="debug-watch-table-wrap">
+                <table class="debug-watch-table">
+                  <thead><tr><th data-i18n="signalColumn"></th><th data-i18n="value"></th><th></th></tr></thead>
+                  <tbody id="debug-watch-values"></tbody>
+                </table>
+                <p id="debug-no-watched" data-i18n="debugNoWatched"></p>
+              </div>
+              <div class="debug-bps-head">
+                <span data-i18n="debugBreakpoints"></span>
+                <button type="button" id="debug-bp-clear" data-i18n="debugClearBreakpoints"></button>
+              </div>
+              <ul id="debug-bps" class="debug-bps"></ul>
+              <div class="debug-bp-grid">
+                <label><span data-i18n="debugFile"></span><input id="debug-bp-file" spellcheck="false"></label>
+                <label><span data-i18n="debugLine"></span><input id="debug-bp-line" type="number" min="1" value="1"></label>
+                <label><span data-i18n="debugCondition"></span><input id="debug-bp-condition" spellcheck="false"></label>
+                <button type="button" id="debug-bp-add" data-i18n="debugAddBreakpoint"></button>
+              </div>
+              <pre id="debug-output" class="job-output" tabindex="0"></pre>
+            </div>
           </aside>
         </div>
         <div class="splitter horizontal" id="wave-split" aria-hidden="true"></div>
@@ -366,56 +409,6 @@
         <button type="button" id="vivado-cancel-run" hidden data-i18n="cancel"></button>
         <button type="button" id="vivado-close" commandfor="vivado-dialog" command="close" data-i18n="close"></button>
         <button type="submit" id="vivado-run" class="primary" data-i18n="run"></button>
-      </div>
-    </form>
-  </dialog>
-  <dialog id="debug-dialog" class="tool-dialog job-dialog debug-dialog" aria-labelledby="debug-title">
-    <form method="dialog" id="debug-form">
-      <h2 id="debug-title"><span data-i18n="vivadoDebugTitle"></span></h2>
-      <div class="tool-body job-body">
-        <div class="tool-pair">
-          <label><span data-i18n="testbenchTop"></span><input id="debug-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
-          <label><span data-i18n="debugRunTime"></span><input id="debug-run-time" spellcheck="false" placeholder="100ns"></label>
-        </div>
-        <div class="debug-bp-grid">
-          <label><span data-i18n="debugFile"></span><input id="debug-bp-file" spellcheck="false"></label>
-          <label><span data-i18n="debugLine"></span><input id="debug-bp-line" type="number" min="1" value="1"></label>
-          <label><span data-i18n="debugCondition"></span><input id="debug-bp-condition" spellcheck="false"></label>
-          <button type="button" id="debug-bp-add" data-i18n="debugAddBreakpoint"></button>
-        </div>
-        <div class="debug-bps-head">
-          <span data-i18n="debugBreakpoints"></span>
-          <button type="button" id="debug-bp-clear" data-i18n="debugClearBreakpoints"></button>
-        </div>
-        <ul id="debug-bps" class="debug-bps"></ul>
-        <div class="debug-controls">
-          <button type="button" id="debug-start" class="primary" data-i18n="debugStart"></button>
-          <button type="button" id="debug-run" disabled data-i18n="debugRun"></button>
-          <button type="button" id="debug-step" disabled data-i18n="debugStep"></button>
-          <button type="button" id="debug-restart" disabled data-i18n="debugRestart"></button>
-          <button type="button" id="debug-stop" disabled data-i18n="debugStop"></button>
-          <span class="debug-time"><span data-i18n="debugTime"></span><output id="debug-time">—</output></span>
-        </div>
-        <div class="debug-watch-head">
-          <span data-i18n="debugWatchedSignals"></span>
-          <button type="button" id="debug-read-value" disabled data-i18n="debugRefreshValues"></button>
-        </div>
-        <div class="debug-signal-row">
-          <input id="debug-signal-path" list="debug-signal-list" spellcheck="false" data-i18n-placeholder="debugSignalPath">
-          <datalist id="debug-signal-list"></datalist>
-          <button type="button" id="debug-add-watch" disabled data-i18n="debugAddWatch"></button>
-        </div>
-        <div class="debug-watch-table-wrap">
-          <table class="debug-watch-table">
-            <thead><tr><th data-i18n="signalColumn"></th><th data-i18n="value"></th><th></th></tr></thead>
-            <tbody id="debug-watch-values"></tbody>
-          </table>
-          <p id="debug-no-watched" data-i18n="debugNoWatched"></p>
-        </div>
-        <pre id="debug-output" class="job-output" tabindex="0"></pre>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" id="debug-close" commandfor="debug-dialog" command="close" data-i18n="close"></button>
       </div>
     </form>
   </dialog>

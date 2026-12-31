@@ -277,21 +277,26 @@ monaco.languages.registerCompletionItemProvider('verilog', {
 });
 
 monaco.languages.registerHoverProvider('verilog', {
-  provideHover(model, position) {
+  async provideHover(model, position) {
     const offset = model.getOffsetAt(position);
     if (isInsideCommentOrString(model.getValue(), offset)) return null;
     const found = tokenAt(model, position);
     if (!found) return null;
+    const contents: monaco.IMarkdownString[] = [];
+    const live = await hoverValueAt(found.token, model, position);
+    if (live) contents.push({ value: '**`' + found.token + '` = `' + live.value + '`**' + (live.path ? '  \n' + live.path : '') });
     const task = systemTaskByName.get(found.token);
-    if (task) return { range: found.range, contents: [{ value: '```verilog\n' + task.signature + '\n```' }, { value: task.description }] };
+    if (task) contents.push({ value: '```verilog\n' + task.signature + '\n```' }, { value: task.description });
     const directive = directiveByName.get(found.token);
-    if (directive) return { range: found.range, contents: [{ value: '**' + directive.word + '** — ' + directive.description }] };
+    if (directive) contents.push({ value: '**' + directive.word + '** — ' + directive.description });
     const keyword = keywordByName.get(found.token);
-    if (keyword) return { range: found.range, contents: [{ value: '**' + keyword.word + '** — ' + keyword.description }] };
-    const symbols = [...extractVerilogSymbols(model.getValue()), ...Array.from(files.values()).flatMap(file => extractVerilogSymbols(file.model.getValue()))];
-    const symbol = symbols.find(item => item.name === found.token);
-    if (symbol) return { range: found.range, contents: [{ value: '```verilog\n' + symbol.detail + '\n```' }] };
-    return null;
+    if (keyword) contents.push({ value: '**' + keyword.word + '** — ' + keyword.description });
+    if (!task && !directive && !keyword) {
+      const symbols = [...extractVerilogSymbols(model.getValue()), ...Array.from(files.values()).flatMap(file => extractVerilogSymbols(file.model.getValue()))];
+      const symbol = symbols.find(item => item.name === found.token);
+      if (symbol) contents.push({ value: '```verilog\n' + symbol.detail + '\n```' });
+    }
+    return contents.length ? { range: found.range, contents } : null;
   },
 });
 
@@ -440,7 +445,7 @@ function toggleBreakpoint(fileId: string, line: number) {
     status(message('breakpointAddedLine', { line }));
   }
   refreshBreakpointDecorations(file);
-  if (dialog('debug-dialog').open) renderDebugBreakpoints();
+  if (inspector === 'debug') renderDebugBreakpoints();
   if (debugSession) void syncDebugBreakpoints();
 }
 function findOpenFileForBreakpoint(path: string) {
@@ -478,9 +483,9 @@ let watched = new Set<string>();
 const probes = new Map<string, Signal>();
 const displayRadices = new Map<string, Radix>();
 let chipType = '';
-type Inspector = 'signals' | 'parts' | 'memory';
+type Inspector = 'signals' | 'parts' | 'memory' | 'debug';
 let inspector: Inspector = 'signals';
-const selectInspector = bindTabs({ signals: 'show-signals', parts: 'show-parts', memory: 'show-memory' }, showInspector);
+const selectInspector = bindTabs({ signals: 'show-signals', parts: 'show-parts', memory: 'show-memory', debug: 'show-debug' }, showInspector);
 const palette = bindPaletteEditor(draw);
 const clockOverrides = new Map<string, number>();
 const cellDelays = new Map<string, number>();
@@ -1260,6 +1265,14 @@ function renderInspector() {
   count.title = t(inspector === 'parts' ? 'totalParts' : inspector === 'signals' ? 'signals' : 'memories');
   if (inspector === 'memory') {
     count.textContent = String(design?.memories?.length ?? 0);
+    return;
+  }
+  if (inspector === 'debug') {
+    count.textContent = debugSession ? '●' : '—';
+    count.title = debugSession ? t('debugStarted') : t('debugTab');
+    renderDebugBreakpoints();
+    renderDebugWatch();
+    setDebugControls();
     return;
   }
   if (inspector === 'signals') {
@@ -2551,8 +2564,8 @@ async function openNetlistFile() {
   if (!source) { status(message('netlistImportFailed'), true); return; }
   void displayNetlistText(source.text, undefined, source.name);
 }
-const debugDialog = dialog('debug-dialog');
 let debugSession: string | undefined;
+let debugSignalObjects: string[] = [];
 let debugWatch: string[] = [];
 let debugBusy = false;
 let debugRunning = false;
@@ -2611,7 +2624,6 @@ function updateDebugWatchValues(values?: string[]) {
 function setDebugControls() {
   const active = !!debugSession;
   button('debug-start').disabled = active || debugBusy;
-  button('debug-close').disabled = debugBusy;
   button('debug-run').disabled = !active || debugBusy || (debugLoopActive && !debugRunning);
   button('debug-run').textContent = t(debugRunning ? 'pause' : 'debugRun');
   for (const id of ['debug-step', 'debug-restart']) button(id).disabled = !active || debugBusy || debugRunning;
@@ -2643,13 +2655,58 @@ async function refreshDebugValues() {
 }
 async function loadDebugSignalList() {
   const response = await runDebugCommand({ type: 'listSignals' });
-  const options = response?.ok && response.value ? response.value.split('|').map(item => item.trim()).filter(Boolean).slice(0, 2000) : [];
-  el('debug-signal-list').replaceChildren(...options.map(path => {
+  const options = response?.ok && response.value ? response.value.split('|').map(item => item.trim()).filter(Boolean).slice(0, 4000) : [];
+  debugSignalObjects = options;
+  el('debug-signal-list').replaceChildren(...options.slice(0, 2000).map(path => {
     const option = document.createElement('option');
     option.value = path;
     return option;
   }));
   if (options.length) status(message('debugSignalsLoaded', { count: options.length }));
+}
+function signalPathCandidates(token: string, model: monaco.editor.ITextModel, position: monaco.Position) {
+  const top = input('debug-top').value.trim() || settings.vivadoTools.simTop || settings.options.top || '';
+  const offset = model.getOffsetAt(position);
+  const moduleName = moduleRanges(model.getValue()).find(range => range.start <= offset && offset <= range.end)?.name;
+  const paths: string[] = [];
+  const add = (value: string) => {
+    const normalized = '/' + value.replaceAll('\\', '/').replace(/^\/+/, '');
+    if (normalized.length > 1 && !paths.includes(normalized)) paths.push(normalized);
+  };
+  for (const object of debugSignalObjects) {
+    const clean = object.replace(/\[[^\]]*\]$/, '');
+    const leaf = clean.split('/').filter(Boolean).at(-1) ?? '';
+    if (leaf === token || leaf.endsWith('.' + token)) add(clean);
+  }
+  if (moduleName) add(`/${moduleName}/${token}`);
+  if (top) add(`/${top}/${token}`);
+  add(`/${token}`);
+  const moduleScore = (path: string) => moduleName && path.includes(`/${moduleName}/`) ? 0 : 1;
+  return paths.sort((a, b) => moduleScore(a) - moduleScore(b) || a.length - b.length);
+}
+async function hoverValueAt(token: string, model: monaco.editor.ITextModel, position: monaco.Position) {
+  if (!/^[A-Za-z_][\w$]*$/.test(token)) return undefined;
+  if (keywordByName.has(token) || directiveByName.has(token) || systemTaskByName.has(token)) return undefined;
+  if (debugSession) {
+    const candidates = signalPathCandidates(token, model, position);
+    for (const path of candidates.slice(0, 4)) {
+      try {
+        const response = await window.desktop.vivadoDebugCommand(debugSession, { type: 'getValue', path });
+        if (response.ok && response.value !== undefined && response.value !== '') return { value: response.value, path };
+      } catch { /* Try the next candidate path. */ }
+    }
+    return undefined;
+  }
+  if (!design || !frame) return undefined;
+  const leaf = (name: string) => name.split('.').filter(Boolean).at(-1) ?? name;
+  const candidates = design.signals.filter(signal => signal.bits && (leaf(signal.name) === token || JSON.parse(signal.id).at(-1) === token));
+  const preferred = externalSimulation
+    ? candidates.find(signal => signal.id.startsWith('["vcd"')) ?? candidates[0]
+    : candidates.find(signal => !signal.id.startsWith('["vcd"')) ?? candidates[0];
+  if (!preferred) return undefined;
+  const bits = shownValue(preferred, frame.cursor);
+  if (!bits) return undefined;
+  return { value: formatValue(bits, radixFor(preferred)), path: preferred.name };
 }
 async function syncDebugBreakpoints() {
   if (!debugSession) return;
@@ -2658,21 +2715,20 @@ async function syncDebugBreakpoints() {
     await runDebugCommand({ type: 'addBreakpoint', file: breakpointFile(bp), line: bp.line, condition: bp.condition });
   }
 }
-function openDebugDialog() {
-  input('debug-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || settings.options.top || el('source-module').textContent || '';
-  input('debug-bp-file').value = files.get(active)?.source.path ?? '';
+function openDebugPanel() {
+  if (!debugSession) {
+    if (!input('debug-top').value) input('debug-top').value = settings.vivadoTools.simTop || detectTestbenchTop() || settings.options.top || el('source-module').textContent || '';
+    input('debug-run-time').value = input('debug-run-time').value || '10ns';
+    renderDebugWatch();
+  }
+  input('debug-bp-file').value = files.get(active)?.source.path ?? input('debug-bp-file').value;
   input('debug-bp-line').value = String(editor.getPosition()?.lineNumber ?? 1);
   input('debug-bp-condition').value = '';
   input('debug-signal-path').value = '';
-  input('debug-run-time').value = input('debug-run-time').value || '10ns';
-  el('debug-time').textContent = '—';
-  el('debug-output').textContent = '';
-  debugWatch = [];
-  debugRunning = false;
   renderDebugBreakpoints();
-  renderDebugWatch();
   setDebugControls();
-  debugDialog.showModal();
+  showInspector('debug');
+  workspace.revealInspector();
   input('debug-top').focus();
   input('debug-top').select();
 }
@@ -2740,6 +2796,7 @@ button('debug-start').onclick = async () => {
     await loadDebugSignalList();
     await refreshDebugTime();
     await refreshDebugValues();
+    if (inspector === 'debug') renderInspector();
     status(message('debugStarted'));
   } catch (error) {
     el('debug-output').textContent = translate(errorMessage(error));
@@ -2794,17 +2851,14 @@ button('debug-stop').onclick = async () => {
   debugRunning = false; debugLoopActive = false;
   const id = debugSession;
   debugSession = undefined;
+  debugSignalObjects = [];
   try { await window.desktop.vivadoDebugStop(id); } catch { /* Session may have exited. */ }
+  if (inspector === 'debug') renderInspector();
   appendDebugOutput(t('debugSessionStopped'));
   status(message('debugSessionStopped'));
   el('debug-time').textContent = '—';
   setDebugControls();
 };
-button('debug-close').onclick = () => debugDialog.close();
-debugDialog.addEventListener('close', () => {
-  debugRunning = false; debugLoopActive = false;
-  if (debugSession) button('debug-stop').click();
-});
 button('vivado-save-netlist').onclick = async () => {
   if (!lastVivado?.netlist) return;
   const name = lastVivado.netlistName || 'netlist.v';
@@ -2825,7 +2879,7 @@ for (const item of document.querySelectorAll<HTMLButtonElement>('#file-menu [dat
       case 'vivado': openVivadoDialog(); break;
       case 'open-netlist': void openNetlistFile(); break;
       case 'open-vcd': void openVcdFile(); break;
-      case 'debug': openDebugDialog(); break;
+      case 'debug': openDebugPanel(); break;
       case 'export-verilog': void exportNetlist('verilog'); break;
       case 'export-json': void exportNetlist('json'); break;
     }

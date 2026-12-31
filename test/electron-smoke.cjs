@@ -695,7 +695,9 @@ app.whenReady().then(async () => {
   await evaluate("document.getElementById('show-signals').focus()");
   await moveTab('Right', 'show-parts');
   await moveTab('Left', 'show-signals');
+  await moveTab('Left', 'show-debug');
   await moveTab('Left', 'show-memory');
+  await moveTab('Right', 'show-debug');
   await moveTab('Right', 'show-signals');
   assert(await evaluate("document.querySelector('#step path').getAttribute('d') !== document.querySelector('#cycle path').getAttribute('d')"), 'distinct step and cycle icons');
   assert(await evaluate(`[...document.querySelectorAll('#signals .signal-row')].every(row => {
@@ -2294,7 +2296,6 @@ endmodule`);
   await wait("document.getElementById('debug-output').textContent.includes('stepped') && !document.getElementById('debug-stop').disabled", 'Vivado debug step');
   await evaluate("document.getElementById('debug-stop').click()");
   await wait("document.getElementById('debug-output').textContent.includes('stopped') || document.getElementById('debug-output').textContent.includes('结束')", 'Vivado debug stop');
-  await evaluate("document.getElementById('debug-close').click()");
   console.log('OK Vivado netlist is displayed in the schematic and breakpoint debug UI works');
   ipcMain.removeHandler('validateTools');
   ipcMain.handle('validateTools', async (_event, options) => ({
