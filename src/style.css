@@ -282,6 +282,8 @@ main { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--line);
 }
 @container editor (max-width: 210px) {
   .editor-panel > .panel-header { display: flex; }
+  .file-actions { gap: 2px; }
+  .panel-header .file-icon { width: 22px; }
   #lint-status { flex-basis: 100%; order: 1; text-align: start; }
   .synth-actions { margin-left: auto; }
 }

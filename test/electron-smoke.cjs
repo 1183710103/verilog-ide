@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { mkdirSync, mkdtempSync } = require('node:fs');
-const { mkdir, readFile, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, writeFile } = require('node:fs/promises');
 const { basename, join, resolve } = require('node:path');
 const { promisify } = require('node:util');
 const { app, BrowserWindow, ipcMain, Menu } = require('electron');
