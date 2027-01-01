@@ -1,4 +1,5 @@
 import type { Message } from './i18n';
+import type { TestbenchPlan } from './testbench-sim';
 
 export interface Source {
   id: string;
@@ -101,6 +102,7 @@ export interface BuildResult {
   sourceNetlist?: Netlist;
   top?: string;
   netlistText?: string;
+  testbenchStimulus?: TestbenchPlan;
 }
 export interface Desktop {
   open(): Promise<Source[]>;

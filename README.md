@@ -60,15 +60,14 @@
 
 ### 测试平台仿真激励
 
-点击「综合」时，testbench 文件仍然正常显示和参与工程，程序会识别设计顶层并尝试从已打开的 testbench 提取激励应用到内置仿真器：
+点击「综合」时，testbench 文件仍然正常显示和参与工程，程序会根据模块例化关系识别 testbench 顶层和设计顶层，并提取 testbench 施加到设计输入端的激励，再应用到内置四态仿真器：
 
-- 支持 `` `timescale `` 时间单位
-- 识别 `always #5 clk = ~clk;`、`forever #5 clk = ~clk;`、`always begin #5 clk=0; #5 clk=1; end` 等常见时钟写法，并设置对应时钟周期
-- 解析 `initial begin ... end` 中的 `#延时` 赋值、阻塞/非阻塞赋值、声明初始值、`@(posedge/negedge clk)` 边沿等待和 `$finish`/`$stop`
-- 根据 DUT 例化的命名端口或位置端口连接，把 testbench 信号映射到设计顶层输入端口
+- 优先复用开源 Icarus Verilog（`iverilog` / `vvp`，例如 OSS CAD Suite 内置版本）：与设计源码一起编译运行 testbench，从生成的 VCD 中提取顶层输入端口（复位、数据、启动、时钟等）随时间的值变化。这样可以完整支持 testbench 中的 `task`、循环、`if/else`、数组、复杂表达式以及依赖设计输出的等待条件（例如等待 `done` 完成握手后再发下一组向量）
+- 自动识别 testbench 顶层：未被例化的根模块、端口为空的激励模块、包含 `$finish`/`$display`/`$dumpvars`、`initial` 延时或时钟生成的模块，以及文件名或模块名含 `tb`/`testbench` 的模块
+- 根据 DUT 例化的命名端口或位置端口连接，把 testbench 信号映射到设计顶层输入端口，并从 VCD 中提取时钟周期和初始电平
 - 自动调整仿真步长、结束时间和输入激励；综合完成后状态栏显示「已应用测试平台激励 N 项」，无需手动逐个翻转输入
 
-当前只静态解析常见 testbench 输入激励写法，不执行完整的行为级 testbench 代码（例如任务、类、循环和复杂条件分支）。复杂 testbench 可以使用普通的 `#延时` 赋值或手动在波形/电路图中编辑输入。
+如果当前环境没有可用的 Icarus Verilog，或 testbench 编译失败，程序会回退到内置的轻量静态解析器，支持 `` `timescale ``、`always #5 clk = ~clk;` 等常见时钟写法、`initial` 中的 `#延时` 赋值、声明初始值、`@(posedge/negedge clk)`、`$finish`/`$stop`、常见 `task` 调用、`repeat` 和带超时条件的 `while` 循环。回退解析器不执行依赖设计输出的分支和完整行为级 testbench 代码。
 
 如果没有打开 testbench、testbench 中没有识别到激励，或者解析失败，程序不会修改仿真时间设置，保持原有内置仿真行为：使用默认时间步长、时钟周期、结束时间和输入电平，仍可在波形图和电路图中手动编辑输入、时钟和延迟。
 

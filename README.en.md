@@ -48,15 +48,14 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 
 ## Testbench simulation stimuli
 
-When **Synthesize** runs, testbench files remain visible and part of the project; the workbench detects the design top and extracts common testbench stimuli for the built-in simulator:
+When **Synthesize** runs, testbench files remain visible and part of the project. The workbench identifies the testbench top and design top from the module instantiation graph, extracts the stimuli applied to DUT inputs, and feeds them to the built-in four-state simulator:
 
-- `` `timescale `` time units
-- Common clock generators such as `always #5 clk = ~clk;`, `forever #5 clk = ~clk;` and `always begin #5 clk=0; #5 clk=1; end`, configuring the corresponding clock period
-- `#delay` assignments, blocking/non-blocking assignments, declaration initializers, `@(posedge/negedge clk)` waits and `$finish`/`$stop` in `initial begin ... end`
-- Mapping testbench signals to DUT top-level input ports through named or positional port connections
+- Reuse open-source Icarus Verilog (`iverilog` / `vvp`, such as the version bundled with OSS CAD Suite) when available: it compiles and runs the testbench together with the design sources, then the workbench reads the resulting VCD and extracts value changes on DUT top-level inputs (reset, data, start, clock, ...). This supports tasks, loops, `if/else`, arrays, expressions and waits that depend on design outputs, such as waiting for `done` before sending the next vector
+- Automatic testbench top detection: uninstantiated root modules, portless stimulus modules containing `initial` delays or generated clocks, modules using `$finish`/`$display`/`$dumpvars`, and files or modules named `tb`/`testbench`
+- Mapping testbench signals to DUT top-level input ports through named or positional port connections, deriving clock period and initial levels from the VCD
 - Automatic adjustment of time step, end time and input stimuli; after synthesis the status bar reports `Applied N testbench stimuli`
 
-Only common static stimulus patterns are parsed; full behavioral testbench code such as tasks, classes, loops and complex conditionals is not executed. Use explicit `#delay` assignments for complex stimuli or edit inputs manually in the waveform/schematic.
+If Icarus Verilog is unavailable or testbench compilation fails, the workbench falls back to its built-in lightweight static parser, which supports `` `timescale ``, common clock generators such as `always #5 clk = ~clk;`, `#delay` assignments and declaration initializers, `@(posedge/negedge clk)`, `$finish`/`$stop`, common `task` calls, `repeat` and timeout-style `while` loops. The fallback does not execute branches that depend on design outputs or full behavioral testbench code.
 
 If no testbench is open, no stimulus is recognized, or parsing fails, the existing built-in simulation behavior is kept unchanged: default time step, clock period, end time and input levels are used, and inputs, clocks and delays remain editable in the waveform and schematic views.
 

@@ -9,7 +9,7 @@ import { extractVerilogSymbols, isInsideCommentOrString, verilogKeywords, verilo
 import { quickFixesFor } from '../src/quick-fixes';
 import { isTestbenchSource } from '../src/testbench';
 import { detectTopModules } from '../src/top-module';
-import { parseTestbenchPlan, parseVerilogValue } from '../src/testbench-sim';
+import { parseTestbenchBindings, parseTestbenchPlan, parseTestbenchVcd, parseVerilogValue } from '../src/testbench-sim';
 import { extractModuleInterfaces } from '../src/verilog-support';
 import { chmod } from 'node:fs/promises';
 import { checkStorage, type Memory } from '../src/memory';
@@ -77,6 +77,13 @@ await test('top-module detection follows instantiation graph and prefers testben
   assert.equal(onlyDesign.designTop, 'top');
   assert.equal(onlyDesign.testbenchTop, 'top');
   assert.equal(detectTopModules([]).designTop, undefined);
+  const portlessTb = detectTopModules([
+    files[0], files[1],
+    { name: 'stimulus.sv', text: 'module stimulus; logic a; logic y; top dut(.a(a), .y(y)); initial begin a = 0; #10 a = 1; end endmodule\n' },
+  ]);
+  assert.equal(portlessTb.designTop, 'top');
+  assert.equal(portlessTb.testbenchTop, 'stimulus');
+  assert.deepEqual(portlessTb.testbenchModules, ['stimulus']);
 });
 
 await test('testbench detection classifies tb files while keeping RTL files', () => {
@@ -158,6 +165,102 @@ endmodule
   assert.equal(parseVerilogValue("4'b10xz", 4)!.join(''), 'zx01');
   assert.equal(parseVerilogValue("8'hA5", 8)!.slice().reverse().join(''), '10100101');
   assert.equal(parseVerilogValue('1', 1)![0], '1');
+});
+
+await test('testbench stimulus parser interprets tasks, repeat and while waits', () => {
+  const source = `\`timescale 1ns/1ps
+module tb;
+  reg clk;
+  reg start;
+  reg [127:0] key;
+  reg [127:0] plaintext;
+  wire busy;
+  initial clk = 1'b1;
+  always #5 clk = ~clk;
+  dut u_dut (.clk(clk), .start(start), .key(key), .plaintext(plaintext), .busy(busy));
+  task run_vector;
+    input [127:0] key_i;
+    input [127:0] pt_i;
+    integer timeout;
+    begin
+      @(negedge clk);
+      key = key_i;
+      plaintext = pt_i;
+      start = 1'b1;
+      @(negedge clk);
+      start = 1'b0;
+      timeout = 0;
+      while ((busy !== 1'b1) && (timeout < 3)) begin
+        @(negedge clk);
+        timeout = timeout + 1;
+      end
+    end
+  endtask
+  initial begin
+    start = 1'b0;
+    repeat (2) @(negedge clk);
+    run_vector(128'h2b7e151628aed2a6abf7158809cf4f3c,
+               128'h3243f6a8885a308d313198a2e0370734);
+    $finish;
+  end
+endmodule
+`;
+  const plan = parseTestbenchPlan(source, 'dut', [
+    { name: 'clk', direction: 'input', width: 1 },
+    { name: 'start', direction: 'input', width: 1 },
+    { name: 'key', direction: 'input', width: 128 },
+    { name: 'plaintext', direction: 'input', width: 128 },
+    { name: 'busy', direction: 'output', width: 1 },
+  ]);
+  assert.equal(plan.clocks[0].initial.join(''), '1');
+  assert.equal(plan.clocks[0].periodPs, 10000);
+  const keyEvent = plan.events.find(event => event.port === 'key' && event.timePs === 30000)!;
+  assert.equal(keyEvent.value.slice().reverse().join(''), '00101011011111100001010100010110001010001010111011010010101001101010101111110111000101011000100000001001110011110100111100111100');
+  assert.equal(plan.events.find(event => event.port === 'start' && event.timePs === 30000)?.value.join(''), '1');
+  assert.equal(plan.events.find(event => event.port === 'start' && event.timePs === 40000)?.value.join(''), '0');
+  assert.equal(plan.finishTimePs, 70000);
+});
+
+await test('testbench VCD analysis and open-source simulator stimulus extraction', async () => {
+  const tb = '`timescale 1ns/1ps\nmodule tb_project;\n  logic a;\n  wire y;\n  project_top dut(.a(a), .y(y));\n  initial begin a = 0; #20 a = 1; #20 $finish; end\nendmodule\n';
+  const ports = [
+    { name: 'a', direction: 'input' as const, width: 1 },
+    { name: 'y', direction: 'output' as const, width: 1 },
+  ];
+  const bindings = parseTestbenchBindings(tb, 'project_top', ports);
+  const vcd = `$timescale 1ps $end
+$scope module tb_project $end
+$var wire 1 ! y $end
+$var reg 1 # a $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0#
+0!
+$end
+#20000
+1!
+1#
+#40000
+`;
+  const plan = parseTestbenchVcd(vcd, bindings, ports, { scope: 'tb_project' })!;
+  assert.deepEqual(plan.events.map(event => [event.port, event.timePs, event.value.join('')]), [['a', 0, '0'], ['a', 20000, '1']]);
+  assert.equal(plan.finishTimePs, 40000);
+
+  let hasIcarus = true;
+  try { execFileSync('iverilog', ['-V'], { stdio: 'ignore' }); } catch { hasIcarus = false; }
+  if (hasIcarus) {
+    const loopTb = '`timescale 1ns/1ps\nmodule tb_project;\n  logic a;\n  wire y;\n  integer i;\n  project_top dut(.a(a), .y(y));\n  initial begin\n    a = 0;\n    for (i = 0; i < 3; i = i + 1) begin\n      #10 a = ~a;\n    end\n    $finish;\n  end\nendmodule\n';
+    const result = await hdlJob([
+      { id: 'rtl', name: 'project_top.sv', text: 'module project_top(input logic a, output logic y); assign y = a; endmodule\n' },
+      { id: 'tb', name: 'tb_project.sv', text: loopTb },
+    ], { ...options, top: 'project_top' }, false);
+    assert(result.ok, result.log);
+    assert.equal(result.testbenchStimulus?.events.find(event => event.port === 'a' && event.timePs === 10000)?.value.join(''), '1');
+    assert.equal(result.testbenchStimulus?.events.find(event => event.port === 'a' && event.timePs === 20000)?.value.join(''), '0');
+    assert.equal(result.testbenchStimulus?.finishTimePs, 30000);
+  }
 });
 
 await test('module interface extraction and formatter spacing improvements', () => {

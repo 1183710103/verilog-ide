@@ -6,7 +6,8 @@ import { createGunzip, createGzip } from 'node:zlib';
 import tar from 'tar-stream';
 
 function neededToolFile(name) {
-  return name === 'VERSION' || /^(?:bin|libexec)\/(?:slang|yosys|yosys-abc)$/.test(name)
+  return name === 'VERSION' || /^(?:bin|libexec)\/(?:slang|yosys|yosys-abc|iverilog|vvp|ivl|ivlpp)$/.test(name)
+    || /^lib\/ivl(?:\/|$)/.test(name)
     || /^(?:share\/yosys|(?:share|lib)\/tcl[\d.]*|license)(?:\/|$)/.test(name)
     || /^lib\/[^/]+\.so(?:\.[^/]*)?$/.test(name);
 }

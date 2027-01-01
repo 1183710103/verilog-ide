@@ -20,7 +20,7 @@ import { bindModulePath, createTab, fileKind, moduleRanges } from './source-edit
 import { formatVerilog } from './formatter';
 import { isTestbenchSource } from './testbench';
 import { detectTopModules } from './top-module';
-import { parseTestbenchPlan, simulateClockEdges, type DutPort, type StimulusEvent } from './testbench-sim';
+import { parseTestbenchPlan, simulateClockEdges, type DutPort, type StimulusEvent, type TestbenchPlan } from './testbench-sim';
 import { extractModuleInterfaces, extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
 import { quickFixesFor } from './quick-fixes';
 import { bindSynthesisSettings } from './synthesis-settings';
@@ -867,19 +867,22 @@ function gcd(a: number, b: number): number {
   while (b) [a, b] = [b, a % b];
   return a || 1;
 }
-function prepareTestbenchStimulus(target: Design, designTop: string) {
-  const info = detectedTops(enabledFiles());
-  if (!info.testbenchModules.length || !info.testbenchTop) return undefined;
-  const tbFile = enabledFiles().find(file => moduleRanges(file.model.getValue()).some(range => range.name === info.testbenchTop));
-  if (!tbFile) return undefined;
+function prepareTestbenchStimulus(target: Design, designTop: string, supplied?: TestbenchPlan) {
   const rootScope = target.scopes.find(scope => scope.id === target.root);
   const rootSignals = (rootScope?.signalIds ?? [])
     .map(id => target.signals.find(signal => signal.id === id))
     .filter((signal): signal is Signal => !!signal?.direction);
   const ports: DutPort[] = rootSignals.map(signal => ({ name: signal.name, direction: signal.direction!, width: signal.width }));
   if (!ports.some(port => port.direction === 'input')) return undefined;
-  const plan = parseTestbenchPlan(tbFile.model.getValue(), designTop, ports);
-  if (!plan.events.length && !plan.clocks.length && plan.finishTimePs === undefined) return undefined;
+  let plan = supplied;
+  if (!plan) {
+    const info = detectedTops(enabledFiles());
+    if (!info.testbenchModules.length || !info.testbenchTop) return undefined;
+    const tbFile = enabledFiles().find(file => moduleRanges(file.model.getValue()).some(range => range.name === info.testbenchTop));
+    if (!tbFile) return undefined;
+    plan = parseTestbenchPlan(tbFile.model.getValue(), designTop, ports);
+  }
+  if (!plan || (!plan.events.length && !plan.clocks.length && plan.finishTimePs === undefined)) return undefined;
   const signalByPort = new Map(rootSignals.map(signal => [signal.name, signal]));
   const clockSignals = new Set<string>();
   for (const clock of plan.clocks) {
@@ -976,7 +979,7 @@ async function synthesize(images?: BuildOptions['images']) {
       return;
     }
     const nextDesign = compile(result.netlist, result.top, result.sourceNetlist);
-    const tbStimulus = prepareTestbenchStimulus(nextDesign, result.top);
+    const tbStimulus = prepareTestbenchStimulus(nextDesign, result.top, result.testbenchStimulus);
     const sameTop = nextDesign.root === design?.root && !simulationError;
     stop();
     design = nextDesign;

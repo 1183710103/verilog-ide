@@ -32,9 +32,14 @@ function moduleDefinitions(file: TopSource): ModuleDef[] {
     const start = match.index!;
     const end = clean.indexOf('endmodule', start + match[0].length);
     const body = clean.slice(start, end >= 0 ? end : clean.length);
-    const line = body.split('\n', 1)[0] ?? '';
+    const header = body.slice(0, Math.max(0, body.indexOf(';')));
+    const portHeader = header.replace(/#\s*\([\s\S]*?\)\s*/g, '');
+    const openPort = portHeader.indexOf('(');
+    const portless = openPort < 0 || /^\s*\)/.test(portHeader.slice(openPort + 1));
+    const hasStimulusDelay = /\binitial\b[\s\S]*?#\s*(?:\d|\()/.test(body) || /\balways\b[\s\S]*?#\s*(?:\d|\()/.test(body);
     const hasMarkers = /\$(?:finish|stop|dumpvars|dumpfile)\b/.test(body) ||
       (/\binitial\b[\s\S]{0,400}?#\s*\d/.test(body) && /\$(?:display|monitor|write)\b|\balways\s*#/.test(body)) ||
+      (portless && hasStimulusDelay) ||
       /(?:^|_)tb(?:$|_)|testbench/i.test(match[1]);
     defs.push({
       name: match[1],

@@ -1,5 +1,7 @@
 import { lintArgs } from './lint-config';
 import { applyImages } from './memory';
+import { detectTopModules } from './top-module';
+import { parseTestbenchBindings, parseTestbenchPlan, parseTestbenchVcd, type DutPort, type TestbenchPlan } from './testbench-sim';
 import { scriptStages, synthesisScript } from './synthesis-script';
 import { errorMessage, LocalizedError, message } from './i18n';
 import { spawn } from 'node:child_process';
@@ -41,6 +43,7 @@ function run(executable: string, args: string[], cwd: string, environment: NodeJ
       return;
     }
     const child = spawnCommand(executable, args, { cwd, env: environment });
+    child.stdin?.end();
     let settled = false;
     let head = '';
     let tail = '';
@@ -216,6 +219,110 @@ function diagnostics(log: string, files: Map<string, Source>) {
   return result;
 }
 
+function testbenchPorts(netlist: Netlist, top: string): DutPort[] {
+  const module = netlist.modules[top];
+  if (!module) return [];
+  return Object.entries(module.ports).map(([name, port]) => ({
+    name,
+    direction: port.direction,
+    width: Math.max(1, port.bits.length),
+  }));
+}
+
+function moduleSourceEntry(entries: { source: Source; relative: string }[], moduleName: string) {
+  const escaped = moduleName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`\\bmodule\\s+(?:automatic\\s+|static\\s+)?${escaped}\\b`);
+  return entries.find(entry => pattern.test(stripVerilogComments(entry.source.text)));
+}
+
+function stripVerilogComments(text: string) {
+  return text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"/g, ' ');
+}
+
+function vvpFinishTime(log: string) {
+  const match = /\$finish called at\s+(\d+)\s*\(([^)]+)\)/.exec(log);
+  if (!match) return undefined;
+  const unit = /(\d+(?:\.\d+)?)\s*(s|ms|us|ns|ps|fs)/i.exec(match[2]);
+  if (!unit) return undefined;
+  const scale: Record<string, number> = { s: 1e12, ms: 1e9, us: 1e6, ns: 1e3, ps: 1, fs: 1e-3 };
+  return Math.round(Number(match[1]) * Number(unit[1]) * scale[unit[2].toLowerCase()]);
+}
+
+async function extractTestbenchStimulus(
+  entries: { source: Source; relative: string }[],
+  options: BuildOptions,
+  top: string,
+  netlist: Netlist,
+  workspace: string,
+  environment: NodeJS.ProcessEnv,
+  root: string | undefined,
+  signal?: AbortSignal,
+): Promise<TestbenchPlan | undefined> {
+  const detected = detectTopModules(entries.map(entry => ({ name: entry.source.name, text: entry.source.text })));
+  const tbTop = detected.testbenchTop;
+  if (!tbTop || tbTop === top || !detected.testbenchModules.includes(tbTop)) return undefined;
+  if (!/^[A-Za-z_$][\w$]*$/.test(tbTop)) return undefined;
+  const tbEntry = moduleSourceEntry(entries, tbTop);
+  if (!tbEntry) return undefined;
+  const ports = testbenchPorts(netlist, top);
+  if (!ports.some(port => port.direction === 'input')) return undefined;
+  const staticPlan = parseTestbenchPlan(tbEntry.source.text, top, ports);
+  const bindings = parseTestbenchBindings(tbEntry.source.text, top, ports);
+  const iverilogName = process.platform === 'win32' ? 'iverilog.exe' : 'iverilog';
+  const vvpName = process.platform === 'win32' ? 'vvp.exe' : 'vvp';
+  const hasBundledTools = !!root && existsSync(join(root, 'bin', iverilogName)) && existsSync(join(root, 'bin', vvpName));
+  const iverilog = hasBundledTools ? join(root!, 'bin', iverilogName) : iverilogName;
+  const vvp = hasBundledTools ? join(root!, 'bin', vvpName) : vvpName;
+  const instrumented = tbEntry.source.text
+    .replace(/\$(?:dumpfile|dumpvars)\s*\([^;]*\)\s*;/g, '');
+  const simDirectory = join(workspace, 'sim');
+  await mkdir(simDirectory, { recursive: true });
+  const extension = /\.(sv|v)$/i.exec(tbEntry.source.name)?.[0] ?? '.sv';
+  const tbCopy = `sim/tb_${entries.indexOf(tbEntry)}${extension}`;
+  await writeFile(join(workspace, tbCopy), instrumented, 'utf8');
+  const inputs: string[] = [];
+  for (const entry of entries) {
+    if (/\.(svh|vh)$/i.test(entry.source.name)) continue;
+    inputs.push(entry === tbEntry ? tbCopy : entry.relative);
+  }
+  const includeDirectories = new Set(options.includes);
+  for (const entry of entries) if (entry.source.path) includeDirectories.add(dirname(entry.source.path));
+  const args = [options.standard === '1364-2005' ? '-g2005' : '-g2012'];
+  for (const directory of includeDirectories) args.push('-I', directory);
+  for (const define of options.defines) args.push('-D', define);
+  const hasFinish = /\$finish\b/.test(stripVerilogComments(tbEntry.source.text));
+  const probe = [
+    '`timescale 1ps/1ps',
+    'module __verilog_ide_tb_probe;',
+    '  initial begin',
+    '    $dumpfile("stimulus.vcd");',
+    `    $dumpvars(1, ${tbTop});`,
+    '  end',
+    ...(hasFinish ? [] : (() => {
+      const halfPeriods = staticPlan.clocks.map(clock => clock.halfPeriodPs).filter(value => value > 0);
+      const minHalf = halfPeriods.length ? Math.min(...halfPeriods) : 0;
+      const limit = Math.max(1000, staticPlan.maxTimePs + Math.max(minHalf * 16, 1000));
+      return [`  initial #${limit} $finish;`];
+    })()),
+    'endmodule',
+    '',
+  ].join('\n');
+  await writeFile(join(simDirectory, 'tb_probe.sv'), probe, 'utf8');
+  args.push('-s', tbTop, '-s', '__verilog_ide_tb_probe', '-o', 'sim/tb.vvp', ...inputs, 'sim/tb_probe.sv');
+  try {
+    const compiled = await run(iverilog, args, workspace, environment, { signal, timeout: 15_000 });
+    if (compiled.code !== 0) return undefined;
+    const simulated = await run(vvp, ['sim/tb.vvp'], workspace, environment, { signal, timeout: 15_000 });
+    const vcdPath = join(workspace, 'stimulus.vcd');
+    if (!existsSync(vcdPath)) return undefined;
+    const vcd = await readFile(vcdPath, 'utf8');
+    const finishTimePs = vvpFinishTime(simulated.log);
+    return parseTestbenchVcd(vcd, bindings, ports, { finishTimePs, scope: tbTop, staticPlan });
+  } catch {
+    return undefined;
+  }
+}
+
 export async function hdlJob(sources: Source[], options: BuildOptions, lint: boolean, packagedRoot?: string, signal?: AbortSignal): Promise<BuildResult> {
   let workspace: string | undefined;
   try {
@@ -234,6 +341,7 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
     const copies = new Map<string, string>();
     const includes = new Set(options.includes);
     const inputs: string[] = [];
+    const entries: { source: Source; relative: string }[] = [];
     for (const [index, source] of sources.entries()) {
       const relative = (source.path ? overlayPath(source.path) : join('scratch', basename(source.name)))
         .replaceAll('\\', '/');
@@ -241,6 +349,7 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
       const path = join(workspace, relative);
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, lint ? source.text : await memoryPaths(source, workspace, copies), 'utf8');
+      entries.push({ source, relative });
       files.set(relative, source);
       if (source.path) {
         files.set(source.path.replaceAll('\\', '/'), source);
@@ -276,6 +385,7 @@ export async function hdlJob(sources: Source[], options: BuildOptions, lint: boo
     result.sourceNetlist = JSON.parse(await readFile(join(workspace, 'source.json'), 'utf8')) as Netlist;
     result.top = Object.keys(result.netlist.modules).find(name => /1$/.test(result.netlist!.modules[name].attributes?.top ?? ''));
     if (!result.top) throw new LocalizedError(message('noTop'));
+    result.testbenchStimulus = await extractTestbenchStimulus(entries, options, result.top, result.netlist, workspace, environment, root, signal);
     if (options.exportNetlist === 'json') {
       result.netlistText = JSON.stringify(result.netlist, null, 2) + '\n';
     } else if (options.exportNetlist === 'verilog') {

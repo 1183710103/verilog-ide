@@ -2,6 +2,7 @@ import { access, cp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } 
 import { parseArgs, promisify } from 'node:util';
 import { basename, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -26,7 +27,10 @@ const notes = await readReleaseNotes(version);
 const electronVersion = require('electron/package.json').version;
 const filename = `electron-v${electronVersion}-${platform}-x64.zip`;
 const solution = resolve(values.toolchain ?? '.');
-const bins = ['yosys', 'yosys-abc', 'slang'].map(name => platform === 'win32' ? name + '.exe' : name);
+const exeSuffix = platform === 'win32' ? '.exe' : '';
+const bins = ['yosys', 'yosys-abc', 'slang'].map(name => name + exeSuffix);
+const optionalBins = ['iverilog', 'vvp'].map(name => name + exeSuffix).filter(name => existsSync(join(solution, 'bin', name)));
+const toolBins = [...bins, ...optionalBins];
 if (!crossArchive) await Promise.all(bins.map(name => access(join(solution, 'bin', name))));
 
 const run = promisify(execFile);
@@ -77,8 +81,9 @@ if (crossArchive) {
 
 const destination = join(resources, 'toolchain');
 await mkdir(join(destination, 'bin'), { recursive: true });
-await Promise.all(bins.map(file => cp(join(solution, 'bin', file), join(destination, 'bin', file), { verbatimSymlinks: true })));
+await Promise.all(toolBins.map(file => cp(join(solution, 'bin', file), join(destination, 'bin', file), { verbatimSymlinks: true })));
 await cp(join(solution, 'share', 'yosys'), join(destination, 'share', 'yosys'), { recursive: true, verbatimSymlinks: true });
+if (existsSync(join(solution, 'lib', 'ivl'))) await cp(join(solution, 'lib', 'ivl'), join(destination, 'lib', 'ivl'), { recursive: true, verbatimSymlinks: true });
 await cp(join(solution, 'license'), join(destination, 'license'), { recursive: true });
 const copyMatching = async (source, target, match) => {
   const entries = (await readdir(source)).filter(name => match.test(name));
@@ -86,7 +91,7 @@ const copyMatching = async (source, target, match) => {
   await Promise.all(entries.map(file => cp(join(source, file), join(target, file), { recursive: true, verbatimSymlinks: true })));
 };
 if (windows) {
-  await copyLibraries(solution, bins, join(destination, 'bin'));
+  await copyLibraries(solution, toolBins, join(destination, 'bin'));
   await copyMatching(join(solution, 'lib'), join(destination, 'lib'), /^tcl\d/);
 } else {
   await copyMatching(join(solution, 'lib'), join(destination, 'lib'), /\.so(?:\.|$)|^tcl\d/);
@@ -95,7 +100,7 @@ if (windows) {
   await copyMatching(join(solution, 'share'), join(destination, 'share'), /^tcl\d/);
   try {
     await access(join(solution, 'libexec'));
-    await copyMatching(join(solution, 'libexec'), join(destination, 'libexec'), /^(yosys|yosys-abc|slang)$/);
+    await copyMatching(join(solution, 'libexec'), join(destination, 'libexec'), /^(yosys|yosys-abc|slang|iverilog|vvp|ivl|ivlpp)$/);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
