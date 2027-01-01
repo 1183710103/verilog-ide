@@ -58,6 +58,8 @@ When **Synthesize** runs, testbench files remain visible and part of the project
 
 Only common static stimulus patterns are parsed; full behavioral testbench code such as tasks, classes, loops and complex conditionals is not executed. Use explicit `#delay` assignments for complex stimuli or edit inputs manually in the waveform/schematic.
 
+If no testbench is open, no stimulus is recognized, or parsing fails, the existing built-in simulation behavior is kept unchanged: default time step, clock period, end time and input levels are used, and inputs, clocks and delays remain editable in the waveform and schematic views.
+
 ## Synthesis templates and Yosys scripts
 
 Open the arrow next to **Synthesize** and select **Synthesis & commands**. Choose a template and adjust hierarchy, internal probes and RTL optimization or ABC mapping. The editor below shows the full Yosys script.
