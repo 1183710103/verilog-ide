@@ -93,7 +93,7 @@ jobs:
             bin/vvp.exe \
             lib/ivl/vvp.conf \
             lib/ivl/vvp.tgt \
-            share/yosys/techlibs/common/techmap.v; do
+            share/yosys/techmap.v; do
             if [ ! -f "$app/resources/toolchain/$path" ]; then
               echo "Packaged toolchain is missing $path"
               exit 1
