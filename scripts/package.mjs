@@ -69,6 +69,7 @@ await cp('README.md', join(output, 'README.md'));
 await cp('README.en.md', join(output, 'README.en.md'));
 await cp('CHANGELOG.en.md', join(output, 'CHANGELOG.en.md'));
 await cp('LICENSE', join(output, 'LICENSE'));
+await cp('NOTICE.md', join(output, 'NOTICE.md'));
 await writeFile(join(output, 'CHANGELOG.md'), notes);
 
 const archive = join(release, name + (windows ? '.zip' : '.tar.gz'));
@@ -84,6 +85,7 @@ await mkdir(join(destination, 'bin'), { recursive: true });
 await Promise.all(toolBins.map(file => cp(join(solution, 'bin', file), join(destination, 'bin', file), { verbatimSymlinks: true })));
 await cp(join(solution, 'share', 'yosys'), join(destination, 'share', 'yosys'), { recursive: true, verbatimSymlinks: true });
 if (existsSync(join(solution, 'lib', 'ivl'))) await cp(join(solution, 'lib', 'ivl'), join(destination, 'lib', 'ivl'), { recursive: true, verbatimSymlinks: true });
+if (existsSync(join(solution, 'share', 'ivl'))) await cp(join(solution, 'share', 'ivl'), join(destination, 'share', 'ivl'), { recursive: true, verbatimSymlinks: true });
 await cp(join(solution, 'license'), join(destination, 'license'), { recursive: true });
 const copyMatching = async (source, target, match) => {
   const entries = (await readdir(source)).filter(name => match.test(name));
@@ -91,7 +93,7 @@ const copyMatching = async (source, target, match) => {
   await Promise.all(entries.map(file => cp(join(source, file), join(target, file), { recursive: true, verbatimSymlinks: true })));
 };
 if (windows) {
-  await copyLibraries(solution, toolBins, join(destination, 'bin'));
+  await copyLibraries(solution, toolBins, join(destination, 'bin'), ['lib/ivl']);
   await copyMatching(join(solution, 'lib'), join(destination, 'lib'), /^tcl\d/);
 } else {
   await copyMatching(join(solution, 'lib'), join(destination, 'lib'), /\.so(?:\.|$)|^tcl\d/);

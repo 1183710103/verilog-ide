@@ -32,20 +32,35 @@ function imports(buffer) {
   return names;
 }
 
-export async function copyLibraries(root, executables, destination) {
+export async function copyLibraries(root, executables, destination, extraDirectories = []) {
   const available = new Map();
   for (const directory of ['lib', 'bin']) {
     const path = join(root, directory);
     for (const file of await readdir(path)) if (/\.dll$/i.test(file)) available.set(file.toLowerCase(), join(path, file));
   }
   const queue = executables.map(name => join(root, 'bin', name));
+  for (const relative of extraDirectories) {
+    let entries = [];
+    try { entries = await readdir(join(root, relative), { withFileTypes: true }); } catch { /* Optional directory. */ }
+    for (const entry of entries) {
+      if (!entry.isFile() || !/\.(?:exe|dll|vpi|tgt)$/i.test(entry.name)) continue;
+      const path = join(root, relative, entry.name);
+      const header = await readFile(path);
+      if (header.length >= 2 && header[0] === 0x4d && header[1] === 0x5a) queue.push(path);
+    }
+  }
+  const seenExecutables = new Set();
   const seen = new Set();
-  for (const executable of queue) for (const file of imports(await readFile(executable))) {
-    const lower = file.toLowerCase();
-    const path = available.get(lower);
-    if (!path || seen.has(lower)) continue;
-    seen.add(lower);
-    queue.push(path);
-    await copyFile(path, join(destination, file));
+  for (const executable of queue) {
+    if (seenExecutables.has(executable)) continue;
+    seenExecutables.add(executable);
+    for (const file of imports(await readFile(executable))) {
+      const lower = file.toLowerCase();
+      const path = available.get(lower);
+      if (!path || seen.has(lower)) continue;
+      seen.add(lower);
+      queue.push(path);
+      await copyFile(path, join(destination, file));
+    }
   }
 }

@@ -288,6 +288,7 @@ async function extractTestbenchStimulus(
   const includeDirectories = new Set(options.includes);
   for (const entry of entries) if (entry.source.path) includeDirectories.add(dirname(entry.source.path));
   const args = [options.standard === '1364-2005' ? '-g2005' : '-g2012'];
+  if (hasBundledTools && root) args.push('-B', join(root, 'lib', 'ivl'));
   for (const directory of includeDirectories) args.push('-I', directory);
   for (const define of options.defines) args.push('-D', define);
   const hasFinish = /\$finish\b/.test(stripVerilogComments(tbEntry.source.text));
@@ -312,7 +313,10 @@ async function extractTestbenchStimulus(
   try {
     const compiled = await run(iverilog, args, workspace, environment, { signal, timeout: 15_000 });
     if (compiled.code !== 0) return undefined;
-    const simulated = await run(vvp, ['sim/tb.vvp'], workspace, environment, { signal, timeout: 15_000 });
+    const vvpArgs = ['-n'];
+    if (hasBundledTools && root) vvpArgs.push('-M', join(root, 'lib', 'ivl'));
+    vvpArgs.push('sim/tb.vvp');
+    const simulated = await run(vvp, vvpArgs, workspace, environment, { signal, timeout: 15_000 });
     const vcdPath = join(workspace, 'stimulus.vcd');
     if (!existsSync(vcdPath)) return undefined;
     const vcd = await readFile(vcdPath, 'utf8');

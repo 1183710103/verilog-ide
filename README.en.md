@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · English
 
+> **Based on an open-source project**: This project is a modified version of [SaraFanzee/Verilog-IDE](https://github.com/SaraFanzee/Verilog-IDE) by SaraFanzee, licensed under the MIT License. Modified repository: [1183710103/verilog-ide](https://github.com/1183710103/verilog-ide). See [NOTICE.md](NOTICE.md) for details.
+
 <img width="2560" height="1344" alt="Verilog IDE workbench" src="https://github.com/user-attachments/assets/7774a997-2078-446f-b011-c9329b8773a5" />
 
 Verilog IDE is a desktop Verilog and SystemVerilog workbench built with Electron, Monaco, Yosys, and slang. It includes a four-state netlist simulator and a ready-to-synthesize counter and tri-state bus example.
@@ -154,6 +156,12 @@ To build a Linux archive on Windows, pass the Linux toolchain tarball.
 npm run package -- --platform linux --toolchain-archive runtime/oss-cad-suite-linux-x64.tgz
 ```
 
+## Offline Windows package
+
+The repository includes `.github/workflows/windows-offline.yml`, which builds a self-contained Windows x64 archive suitable for offline machines. The workflow downloads and bundles Yosys, slang, ABC, Icarus Verilog (`iverilog.exe` / `vvp.exe` and its runtime files) and the Electron runtime, so the target computer does not need any preinstalled HDL tools.
+
+Run **Build Windows offline package** from Actions and download the `Verilog-IDE-Windows-x64-offline` artifact. Extract it and launch `Verilog IDE.exe` directly for synthesis, the built-in simulator and testbench stimulus extraction.
+
 ## Automated releases
 
 1. Start from current `main`. Run `npm version patch --no-git-tag-version` (or use `minor` or `major`), update both changelogs, run `node scripts/publish.mjs --check`, `npm run typecheck` and `npm test`, then commit.
@@ -165,6 +173,6 @@ npm run package -- --platform linux --toolchain-archive runtime/oss-cad-suite-li
    git push --atomic origin HEAD:main "refs/tags/$tag"
    ```
 
-3. Follow [Actions → Release](https://github.com/SaraFanzee/Verilog-IDE/actions/workflows/release.yml). The workflow validates the version and bilingual notes, packages both x64 targets with SHA-256 verified HDL tools, runs tests and checks both archives. It uses the built-in GitHub token to upload to a draft and verifies GitHub's digests for both archives, the notes and the checksum manifest before publishing.
+3. Follow [Actions → Release](https://github.com/1183710103/verilog-ide/actions). The workflow validates the version and bilingual notes, packages both x64 targets with SHA-256 verified HDL tools, runs tests and checks both archives. It uses the built-in GitHub token to upload to a draft and verifies GitHub's digests for both archives, the notes and the checksum manifest before publishing.
 
 **Dry runs and retries** — Select **Run workflow** to build and verify packages without publishing. Artifacts are retained for seven days. Use **Re-run failed jobs** on the original run to reuse the build and skip verified uploads. After artifacts expire, use **Re-run all jobs**. The workflow leaves published releases and manual drafts untouched. Update the baseline version and both checksums in `scripts/ci-package.sh` only when changing the HDL tools.

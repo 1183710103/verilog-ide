@@ -2,6 +2,8 @@
 
 [English](README.en.md) · 简体中文
 
+> **基于开源项目修改**：本项目基于 [SaraFanzee/Verilog-IDE](https://github.com/SaraFanzee/Verilog-IDE) 修改，原项目作者为 SaraFanzee，遵循 MIT 许可证。修改版仓库：[1183710103/verilog-ide](https://github.com/1183710103/verilog-ide)。详细声明见 [NOTICE.md](NOTICE.md)。
+
 <img width="2560" height="1344" alt="总览" src="https://github.com/user-attachments/assets/7774a997-2078-446f-b011-c9329b8773a5" />
 
 
@@ -169,6 +171,12 @@ npm run package -- --platform linux --toolchain-archive runtime/oss-cad-suite-li
 
 桌面集成测试执行 `npm run build` 后，可用 `node_modules/.bin/electron test/electron-smoke.cjs` 运行。它检查实际桌面窗口中的编辑器、实时检查、综合、电路图输入交互、周期步进和历史激励回改。
 
+## 离线 Windows 应用打包
+
+仓库提供 GitHub Actions 工作流 `.github/workflows/windows-offline.yml`，可在 GitHub 托管运行器中生成可直接拷贝到离线 Windows x64 环境的压缩包。工作流会下载并打包完整工具链，包括 Yosys、slang、ABC、Icarus Verilog（`iverilog.exe` / `vvp.exe` 及其运行库）和 Electron 运行时，不依赖目标电脑预装 HDL 工具。
+
+在 Actions 中选择 **Build Windows offline package** 运行，完成后下载 `Verilog-IDE-Windows-x64-offline` 产物。解压后直接运行 `Verilog IDE.exe` 即可综合、运行内置仿真以及执行 testbench 激励提取。
+
 ## 自动发行
 
 1. 在最新的 `main` 上用 `npm version patch --no-git-tag-version` 同步版本和锁文件。需要次版本或主版本时，将 `patch` 换成 `minor` 或 `major`。补齐两份更新日志，运行 `node scripts/publish.mjs --check`、`npm run typecheck` 和 `npm test` 后提交。
@@ -180,6 +188,6 @@ npm run package -- --platform linux --toolchain-archive runtime/oss-cad-suite-li
    git push --atomic origin HEAD:main "refs/tags/$tag"
    ```
 
-3. 在 [Actions → Release](https://github.com/SaraFanzee/Verilog-IDE/actions/workflows/release.yml) 查看进度。工作流校验版本和双语日志，用经过 SHA-256 校验的 HDL 工具链构建 Windows、Linux x64 包，运行测试并检查压缩包。它使用 GitHub 提供的临时令牌上传到草稿，核对两个压缩包、双语日志和校验清单的远端摘要后自动发布。
+3. 在 [Actions → Release](https://github.com/1183710103/verilog-ide/actions) 查看进度。工作流校验版本和双语日志，用经过 SHA-256 校验的 HDL 工具链构建 Windows、Linux x64 包，运行测试并检查压缩包。它使用 GitHub 提供的临时令牌上传到草稿，核对两个压缩包、双语日志和校验清单的远端摘要后自动发布。
 
 **演练与重试**　在 Release 页面选择 **Run workflow** 可只构建和校验，产物保留 7 天。上传失败时，在原运行中选择 **Re-run failed jobs**，可复用构建产物及已校验的附件。产物过期后选择 **Re-run all jobs**。工作流不会覆盖公开版本或接管手工草稿。升级 HDL 工具链时才需要修改 `scripts/ci-package.sh` 中的基准版本和两个校验值。

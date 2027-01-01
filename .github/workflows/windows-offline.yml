@@ -1,0 +1,123 @@
+name: Build Windows offline package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-offline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Locate OSS CAD Suite release
+        id: suite
+        run: |
+          # Update these two values together when upgrading the bundled HDL tools.
+          echo "release=2027-01-01" >> "$GITHUB_OUTPUT"
+          echo "version=20270101" >> "$GITHUB_OUTPUT"
+
+      - name: Cache OSS CAD Suite Windows archive
+        uses: actions/cache@v4
+        with:
+          path: runtime/oss-cad-suite-windows-x64-${{ steps.suite.outputs.version }}.tgz
+          key: oss-cad-suite-windows-x64-${{ steps.suite.outputs.version }}
+
+      - name: Download and extract OSS CAD Suite (Windows x64)
+        env:
+          RELEASE: ${{ steps.suite.outputs.release }}
+          VERSION: ${{ steps.suite.outputs.version }}
+        run: |
+          archive="runtime/oss-cad-suite-windows-x64-${VERSION}.tgz"
+          mkdir -p runtime/oss-cad-suite
+          if [ ! -f "$archive" ]; then
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+              "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/${RELEASE}/oss-cad-suite-windows-x64-${VERSION}.tgz" \
+              -o "$archive.part"
+            mv "$archive.part" "$archive"
+          fi
+          tar -xzf "$archive" -C runtime/oss-cad-suite --strip-components=1
+          for path in \
+            bin/yosys.exe \
+            bin/yosys-abc.exe \
+            bin/slang.exe \
+            bin/iverilog.exe \
+            bin/vvp.exe \
+            lib/ivl/vvp.conf; do
+            if [ ! -f "runtime/oss-cad-suite/$path" ]; then
+              echo "Missing runtime/oss-cad-suite/$path"
+              find runtime/oss-cad-suite -maxdepth 3 -type f | head -80
+              exit 1
+            fi
+          done
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci
+
+      - name: Typecheck and build
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Package Windows offline application
+        run: node scripts/package.mjs --platform win32 --toolchain runtime/oss-cad-suite
+
+      - name: Verify bundled runtime and toolchain
+        run: |
+          version=$(node -p "require('./package.json').version")
+          app="release/Verilog-IDE-${version}-win32-x64"
+          test -f "$app/Verilog IDE.exe"
+          for path in \
+            bin/yosys.exe \
+            bin/yosys-abc.exe \
+            bin/slang.exe \
+            bin/iverilog.exe \
+            bin/vvp.exe \
+            lib/ivl/vvp.conf \
+            lib/ivl/vvp.tgt \
+            share/yosys/techlibs/common/techmap.v; do
+            if [ ! -f "$app/resources/toolchain/$path" ]; then
+              echo "Packaged toolchain is missing $path"
+              exit 1
+            fi
+          done
+          test -f "$app/resources/toolchain/license/LICENSE.iverilog"
+          test -f "$app/NOTICE.md"
+          if [ -z "$(find "$app/resources/toolchain/bin" -maxdepth 1 -iname '*.dll' -print -quit)" ]; then
+            echo "Packaged Windows toolchain has no DLL dependencies"
+            exit 1
+          fi
+          mkdir -p output
+          mv "release/Verilog-IDE-${version}-win32-x64.zip" output/
+          cp "release/Verilog-IDE-${version}-更新日志.md" output/
+          (
+            cd output
+            sha256sum "Verilog-IDE-${version}-win32-x64.zip" > SHA256SUMS.txt
+          )
+          unzip -tq "output/Verilog-IDE-${version}-win32-x64.zip"
+          unzip -l "output/Verilog-IDE-${version}-win32-x64.zip" | grep -E "resources/toolchain/bin/(iverilog|vvp)\.exe|resources/toolchain/lib/ivl/vvp\.conf"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Verilog-IDE-Windows-x64-offline
+          path: output/*
+          if-no-files-found: error
+          retention-days: 30
