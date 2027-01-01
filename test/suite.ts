@@ -79,7 +79,7 @@ await test('top-module detection follows instantiation graph and prefers testben
   assert.equal(detectTopModules([]).designTop, undefined);
 });
 
-await test('testbench detection excludes tb files from built-in synthesis but keeps RTL files', () => {
+await test('testbench detection classifies tb files while keeping RTL files', () => {
   assert.equal(isTestbenchSource('counter_tb.sv', 'module counter_tb; endmodule'), true);
   assert.equal(isTestbenchSource('tb_counter.v', 'module tb_counter; endmodule'), true);
   assert.equal(isTestbenchSource('testbench.sv', 'module top; endmodule'), true);

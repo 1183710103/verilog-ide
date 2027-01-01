@@ -2199,7 +2199,7 @@ endmodule`);
   await click('open-folder');
   await wait("document.querySelector('#tabs').textContent.includes('project_top.sv') && document.getElementById('source-filename').textContent === 'project_unit.v'", 'open folder adds HDL files');
   assert.equal(await value('source-module'), 'project_unit');
-  assert(await evaluate("!document.getElementById('file-tree').hidden && document.querySelectorAll('#tree-list .tree-row[data-kind=file]').length === 3 && document.querySelector('#tree-list .tree-row[data-kind=file] input:disabled') !== null"), 'open folder shows project tree and auto-excludes testbench');
+  assert(await evaluate("!document.getElementById('file-tree').hidden && document.querySelectorAll('#tree-list .tree-row[data-kind=file]').length === 3 && document.querySelector('#tree-list .tree-row[data-kind=file] input:disabled') === null"), 'open folder shows project tree with testbench still enabled');
   await evaluate("[...document.querySelectorAll('#tree-list .tree-row')].find(row => row.textContent.includes('project_unit.v')).querySelector('input').click()");
   await wait("document.querySelector('#tree-list .tree-excluded')?.textContent === 'project_unit.v'", 'tree checkbox excludes file from build');
   await click('settings');

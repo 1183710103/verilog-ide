@@ -11,7 +11,7 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 ## Getting started
 
 1. Extract the archive for your system. Run `Verilog IDE.exe` on Windows or `./verilog-ide` on Linux x64. Choose **English** or **简体中文** in the title bar. The workbench updates immediately and remembers the choice. Monaco’s built-in menus and Command Palette use the selected language the next time you launch the app.
-2. Use the editor toolbar to create, open, or save HDL files. **Open folder** recursively loads HDL files from a folder and ignores hidden directories and `node_modules`. **Synthesize** runs the built-in Yosys/slang flow and four-state simulator, showing the RTL/gate schematic and waveform in the split workspace. Detected testbench files (file or module names containing `tb`/`testbench`, or testbench statements such as `$finish`/`$dumpvars`) are automatically excluded from synthesis and lint and marked as auto-excluded in the file tree. Click the left divider arrow to hide the editor or the right arrow to maximize it. Click the edge arrow to restore the split. Timing controls in the title bar slide in and out with the schematic. Drag the dividers to resize panels. Switching views or synthesizing again preserves the editor split ratio for the session. Live lint and synthesis use the current editor contents, including unsaved edits.
+2. Use the editor toolbar to create, open, or save HDL files. **Open folder** recursively loads HDL files from a folder and ignores hidden directories and `node_modules`. **Synthesize** runs the built-in Yosys/slang flow and four-state simulator, showing the RTL/gate schematic and waveform in the split workspace. Testbench files remain part of the project; the design top is detected automatically and common stimuli from the testbench are applied to the built-in simulation without unchecking or masking the testbench. Click the left divider arrow to hide the editor or the right arrow to maximize it. Click the edge arrow to restore the split. Timing controls in the title bar slide in and out with the schematic. Drag the dividers to resize panels. Switching views or synthesizing again preserves the editor split ratio for the session. Live lint and synthesis use the current editor contents, including unsaved edits.
 3. The default template is **RTL · Signal debugging**. Switch between **Gate-level** and **RTL** on the schematic toolbar to rebuild with the current sources and the last saved template for that level.
 4. **Signals** groups signals by module instance. Only the top level starts expanded. Click an instance to toggle it. Search reveals matching paths and clearing the search restores the previous expansion state. Hover over a signal name for its full path. Hover over a wire to highlight its route. Click to pin the highlight while panning or zooming. Click another wire to switch, or click a component or blank space to clear the pin. Click a signal in the **Signals** list or right-click a schematic wire to add it to the waveform watch list. Click **×** to remove a watch, or click the radix chip to change its display. Radix choices are shared across the schematic, signal list, and waveforms. Click a submodule to enter its scope.
 5. Click a single-bit input in the schematic to toggle it. Right-click to set `X`, `Z`, or a bus value in binary, hexadecimal, unsigned decimal, or signed two’s-complement decimal. Schematic edits take effect at the cursor and last until the next edit or the end of simulation.
@@ -23,7 +23,7 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 - After **Open folder**, a project file tree appears beside the editor. Each HDL file has a checkbox that controls whether it participates in live lint and synthesis. Excluded files remain editable but are not passed to slang or Yosys.
 - The tree toolbar creates files and folders, renames and deletes entries using paths relative to the project root.
 - Each project root can store `.verilog-ide.json` with excluded files, the active file, synthesis and lint settings, simulation timing and watched signals. Reopening the folder restores this state. A folder without a configuration starts with the global template and lint preferences and an empty top module.
-- When synthesis top is empty, the design top is detected automatically from the module instantiation graph; testbench files are excluded automatically from synthesis and lint.
+- When synthesis top is empty, the design top is detected automatically from the module instantiation graph while distinguishing testbench modules; testbench files remain in the project for stimulus extraction.
 - The **File** menu lists recent files and projects, and the previous session is restored on the next launch. Files changed externally reload when clean; dirty tabs show a warning instead.
 - Drag HDL files or folders into the window, or pass files and folders on the command line. Closing the window warns about unsaved files.
 - Use the title-bar **File** menu for new, open, open folder, save, save as and light / dark theme. Shortcuts: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+N`, `Ctrl+S`, `Ctrl+Shift+S` and `Ctrl+W`.
@@ -41,13 +41,14 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 
 - The workbench handles native Windows paths for the file tree, recent projects, project configuration, VCD export and external-change detection. Backslashes can be typed in relative-path dialogs; project configuration stores portable paths.
 - When the synthesis top module is empty, the design top is detected automatically from the module instantiation graph.
+- Files without a `` `timescale `` directive use `1ns/1ps` by default during synthesis and lint, avoiding time-scale mismatches with testbench files.
 - Use `Ctrl` shortcuts on Windows (`Ctrl+O`, `Ctrl+S`, `Ctrl+P`, `Ctrl+Shift+F`); formatting is `Shift+Alt+F`.
 - `.verilog-ide.json` in the project root stores project-level excluded files and settings and can be committed with the project. Removing it does not modify HDL sources.
 - Exported VCD names are sanitized for Windows and preserve the source file's CRLF or LF line endings.
 
 ## Testbench simulation stimuli
 
-When **Synthesize** runs, the workbench excludes testbench files from synthesis and lint and also extracts common testbench stimuli for the built-in simulator:
+When **Synthesize** runs, testbench files remain visible and part of the project; the workbench detects the design top and extracts common testbench stimuli for the built-in simulator:
 
 - `` `timescale `` time units
 - Common clock generators such as `always #5 clk = ~clk;`, `forever #5 clk = ~clk;` and `always begin #5 clk=0; #5 clk=1; end`, configuring the corresponding clock period

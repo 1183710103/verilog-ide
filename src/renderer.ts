@@ -561,10 +561,8 @@ function snapshotFor(list: FileTab[]) {
 }
 function snapshot() { return snapshotFor(enabledFiles()); }
 function enabledFiles() { return [...files.values()].filter(file => file.enabled); }
-function isTestbenchFile(file: FileTab) { return isTestbenchSource(file.source.name, file.model.getValue()); }
-function synthesisFiles() { return enabledFiles().filter(file => !isTestbenchFile(file)); }
-function synthesisSnapshot() { return snapshotFor(synthesisFiles()); }
-function lintFiles() { return synthesisFiles(); }
+function synthesisSnapshot() { return snapshotFor(enabledFiles()); }
+function lintFiles() { return enabledFiles(); }
 function addFile(source: Source) {
   const existing = [...files.values()].find(file => source.path && file.source.path === source.path);
   if (existing) return existing.source.id;
@@ -856,7 +854,7 @@ function detectedTops(list: FileTab[]) {
   return detectTopModules(list.map(file => ({ name: file.source.name, text: file.model.getValue() })));
 }
 function detectDesignTop() {
-  return detectedTops(synthesisFiles()).designTop;
+  return detectedTops(enabledFiles()).designTop;
 }
 function resolvedDesignTop() {
   return settings.options.top || detectDesignTop();
@@ -940,7 +938,7 @@ function prepareTestbenchStimulus(target: Design, designTop: string) {
 
 async function synthesize(images?: BuildOptions['images']) {
   if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
-  if (!synthesisFiles().length) {
+  if (!resolvedDesignTop()) {
     status(message('noSynthesizableFiles'), true);
     return;
   }
@@ -1825,13 +1823,11 @@ function renderTree() {
     icon.className = 'tree-icon';
     icon.textContent = entry.dir ? (collapsedTrees.has(entry.rel) ? '▸' : '▾') : '';
     if (!entry.dir && entry.file) {
-      const autoExcluded = isTestbenchFile(entry.file);
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
-      checkbox.checked = entry.file.enabled && !autoExcluded;
-      checkbox.disabled = autoExcluded;
-      checkbox.title = autoExcluded ? t('autoExcludedTb') : t('toggleIncluded');
-      checkbox.setAttribute('aria-label', (autoExcluded ? t('autoExcludedTb') : t('toggleIncluded')) + ' ' + entry.name);
+      checkbox.checked = entry.file.enabled;
+      checkbox.title = t('toggleIncluded');
+      checkbox.setAttribute('aria-label', t('toggleIncluded') + ' ' + entry.name);
       checkbox.onclick = event => event.stopPropagation();
       checkbox.onchange = () => {
         entry.file!.enabled = checkbox.checked;
@@ -1844,8 +1840,7 @@ function renderTree() {
     }
     row.append(icon);
     const name = document.createElement('span');
-    const autoExcluded = !entry.dir && !!entry.file && isTestbenchFile(entry.file);
-    name.className = 'tree-name' + (!entry.dir && entry.file && (!entry.file.enabled || autoExcluded) ? ' tree-excluded' : '');
+    name.className = 'tree-name' + (!entry.dir && entry.file && !entry.file.enabled ? ' tree-excluded' : '');
     name.textContent = entry.name;
     name.title = entry.rel;
     row.append(name);
@@ -2176,7 +2171,7 @@ searchInput.onkeydown = event => {
 
 async function exportNetlist(format: 'verilog' | 'json') {
   if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
-  if (!synthesisFiles().length) { status(message('noSynthesizableFiles'), true); return; }
+  if (!resolvedDesignTop()) { status(message('noSynthesizableFiles'), true); return; }
   if (synthesisBusy) { status(message('synthRunning'), true); return; }
   const jobId = crypto.randomUUID();
   status(message('exportingNetlist'));

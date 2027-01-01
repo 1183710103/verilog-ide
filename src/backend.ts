@@ -93,7 +93,7 @@ function buildScript(options: BuildOptions, files: string[], includes: string[],
   const { standard, top, hierarchy, defines, parameters } = options;
   if (!['1364-2005', '1800-2017', '1800-2023'].includes(standard)) throw new LocalizedError(message('invalidStandard'));
   if (top && !/^[\w$]+$/.test(top)) throw new LocalizedError(message('invalidTop'));
-  const read = ['--std', standard];
+  const read = ['--std', standard, '--timescale', '1ns/1ps'];
   const elaborate = !lint || options.lint?.mode !== 'quick';
   if (top && elaborate) read.push('--top', top);
   if (hierarchy && !lint) read.push('--best-effort-hierarchy');
