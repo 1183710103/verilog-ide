@@ -46,6 +46,26 @@ function codePart(line: string, state: { block: boolean }) {
   return result;
 }
 
+function normalizeSpacing(line: string) {
+  const slots: string[] = [];
+  const masked = line.replace(/"(?:\\.|[^"\\])*"|\/\/.*$|\/\*[\s\S]*?\*\/|\[[^\]]*\]/g, match => {
+    const index = slots.push(match) - 1;
+    return `\u0000${index}\u0000`;
+  });
+  let text = masked;
+  text = text.replace(/\s*,\s*/g, ', ');
+  text = text.replace(/\s*;\s*/g, '; ');
+  text = text.replace(/\s+([)\]])/g, '$1');
+  text = text.replace(/\b(if|for|while|case|casez|casex|foreach|repeat)\s*\(/g, '$1 (');
+  text = text.replace(/\b(always_ff|always_comb|always_latch|always)\s*@/g, '$1 @');
+  text = text.replace(/(?<![=!<>+\-*/%&|^~])\s*=\s*(?![=>])/g, ' = ');
+  text = text.replace(/\s*(===|!==|==\?|!=\?|==|!=|<=|>=|&&|\|\|)\s*/g, ' $1 ');
+  text = text.replace(/(?<=[\w)\]}])\s*([+\-*/%])\s*(?=[\w(${])/g, ' $1 ');
+  text = text.replace(/\)\s*(begin)\b/g, ') $1');
+  text = text.replace(/\s+/g, ' ').trim();
+  return text.replace(/\u0000(\d+)\u0000/g, (_match, index) => slots[Number(index)]);
+}
+
 /**
  * Formats Verilog/SystemVerilog with deterministic block indentation while
  * preserving comments, strings and preprocessor directives.
@@ -106,7 +126,7 @@ export function formatVerilog(source: string): string {
         else if (char === ')') parenDepth = Math.max(0, parenDepth - 1);
       }
     }
-    output.push(' '.repeat(lineIndent * 4) + trimmed);
+    output.push(' '.repeat(lineIndent * 4) + normalizeSpacing(trimmed));
     blank = false;
   }
   while (output.length && output[output.length - 1] === '') output.pop();

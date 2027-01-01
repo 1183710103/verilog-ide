@@ -9,6 +9,8 @@ import { extractVerilogSymbols, isInsideCommentOrString, verilogKeywords, verilo
 import { quickFixesFor } from '../src/quick-fixes';
 import { isTestbenchSource } from '../src/testbench';
 import { detectTopModules } from '../src/top-module';
+import { parseTestbenchPlan, parseVerilogValue } from '../src/testbench-sim';
+import { extractModuleInterfaces } from '../src/verilog-support';
 import { chmod } from 'node:fs/promises';
 import { checkStorage, type Memory } from '../src/memory';
 import { parseWords, importWords, exportWords } from '../src/memory-file';
@@ -120,6 +122,55 @@ await test('quick fixes generate actionable edits for common Verilog diagnostics
   assert.equal(declareFix[0]?.titleKey, 'quickFixDeclare');
   assert.equal(declareFix[0]?.titleValues?.name, 'y');
   assert.match(declareFix[0]?.edits[0].text ?? '', /logic y;/);
+});
+
+await test('testbench stimulus parser extracts clocks, resets, data assignments and finish time', () => {
+  const source = `\`timescale 1ns/1ps
+module tb;
+  logic clk = 0;
+  logic reset = 1;
+  logic [7:0] data_in = 8'h00;
+  wire [7:0] count;
+  always #5 clk = ~clk;
+  initial begin
+    reset = 1;
+    #20 reset = 0;
+    #10 data_in = 8'hA5;
+    #100 $finish;
+  end
+  counter dut (.clk(clk), .reset(reset), .data_in(data_in), .count(count));
+endmodule
+`;
+  const plan = parseTestbenchPlan(source, 'counter', [
+    { name: 'clk', direction: 'input', width: 1 },
+    { name: 'reset', direction: 'input', width: 1 },
+    { name: 'data_in', direction: 'input', width: 8 },
+    { name: 'count', direction: 'output', width: 8 },
+  ]);
+  assert.equal(plan.clocks.length, 1);
+  assert.equal(plan.clocks[0].port, 'clk');
+  assert.equal(plan.clocks[0].periodPs, 10000);
+  assert.equal(plan.finishTimePs, 130000);
+  const resetEvents = plan.events.filter(event => event.port === 'reset').map(event => [event.timePs, event.value.join('')]);
+  assert.deepEqual(resetEvents, [[0, '1'], [20000, '0']]);
+  const dataEvent = plan.events.find(event => event.port === 'data_in' && event.timePs === 30000)!;
+  assert.equal(dataEvent.value.slice().reverse().join(''), '10100101');
+  assert.equal(parseVerilogValue("4'b10xz", 4)!.join(''), 'zx01');
+  assert.equal(parseVerilogValue("8'hA5", 8)!.slice().reverse().join(''), '10100101');
+  assert.equal(parseVerilogValue('1', 1)![0], '1');
+});
+
+await test('module interface extraction and formatter spacing improvements', () => {
+  const interfaces = extractModuleInterfaces('module adder #(parameter W=8) (input logic clk, input logic [W-1:0] a, b, output logic [W-1:0] y); assign y = a + b; endmodule');
+  assert.equal(interfaces[0].name, 'adder');
+  assert.deepEqual(interfaces[0].ports.map(port => port.name), ['clk', 'a', 'b', 'y']);
+  assert.equal(interfaces[0].ports[1].direction, 'input');
+  assert.equal(interfaces[0].ports[3].direction, 'output');
+  const formatted = formatVerilog('module m(input logic a,output logic y);\nalways_comb begin\nif(a)begin\ny=a+1;\nend else begin\ny=0;\nend\nend\nassign y=(a==1)?1:0;\nendmodule\n');
+  assert.match(formatted, /if \(a\) begin/);
+  assert.match(formatted, /y = a \+ 1;/);
+  assert.match(formatted, /y = 0;/);
+  assert.match(formatted, /module m\(input logic a, output logic y\);/);
 });
 
 await test('Verilog formatter indents modules, port lists, blocks, case and generate constructs', () => {

@@ -32,8 +32,8 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 
 - `Ctrl+P` quickly opens a file, `Ctrl+Shift+F` searches the open files, and `F12` jumps to the module definition under the cursor. Clicking a search result jumps to its line and column.
 - The editor header shows the current file and module. Definition jumps, diagnostic navigation and project search all restore editor positions.
-- Verilog/SystemVerilog formatting is available with `Shift+Alt+F` or **Format Document** in the editor context menu. It indents modules, `begin/end`, `case`, `generate`, functions and tasks, aligns port lists and continuation parentheses, and preserves comments, strings, preprocessor directives and Windows CRLF line endings.
-- Context-aware completion suggests Verilog/SystemVerilog keywords, common system tasks and functions (`$display`, `$clog2`, `$readmemh`, ...), compiler directives, modules, ports, signals, parameters, enum members, functions and tasks. Templates are available for `module`, `always_ff`, `always_comb`, `case`, `generate`, `testbench` and more. `$` and `` ` `` trigger the relevant groups.
+- Verilog/SystemVerilog formatting is available with `Shift+Alt+F` or **Format Document / Format Selection** in the editor context menu. It indents modules, `begin/end`, `case`, `generate`, functions and tasks, aligns port lists and continuation parentheses, normalizes spacing around commas, semicolons, assignments, comparisons, logical/arithmetic operators and keywords such as `if (`, `always @`, `) begin`, and preserves comments, strings, preprocessor directives and Windows CRLF line endings.
+- Context-aware completion suggests Verilog/SystemVerilog keywords, common system tasks and functions (`$display`, `$clog2`, `$readmemh`, ...), compiler directives, modules, ports, signals, parameters, enum members, functions and tasks. Templates are available for `module`, `always_ff`, `always_comb`, `case`, `generate`, `testbench` and more. `$` and `` ` `` trigger the relevant groups. Completing a module name generates a named-port instantiation template from that module's port list; inside `@(...)`, `posedge`/`negedge` are prioritized, and typing `always_` prioritizes `always_ff`/`always_comb`/`always_latch`.
 - Hover over keywords, system tasks or declarations for descriptions and signatures; signature help appears inside system task argument lists.
 - The log panel supports filtering and exporting the current log. The waveform toolbar exports all design signals over the simulation duration as a VCD file.
 
@@ -44,6 +44,18 @@ See the [English changelog](CHANGELOG.en.md) or [Simplified Chinese changelog](C
 - Use `Ctrl` shortcuts on Windows (`Ctrl+O`, `Ctrl+S`, `Ctrl+P`, `Ctrl+Shift+F`); formatting is `Shift+Alt+F`.
 - `.verilog-ide.json` in the project root stores project-level excluded files and settings and can be committed with the project. Removing it does not modify HDL sources.
 - Exported VCD names are sanitized for Windows and preserve the source file's CRLF or LF line endings.
+
+## Testbench simulation stimuli
+
+When **Synthesize** runs, the workbench excludes testbench files from synthesis and lint and also extracts common testbench stimuli for the built-in simulator:
+
+- `` `timescale `` time units
+- Common clock generators such as `always #5 clk = ~clk;`, `forever #5 clk = ~clk;` and `always begin #5 clk=0; #5 clk=1; end`, configuring the corresponding clock period
+- `#delay` assignments, blocking/non-blocking assignments, declaration initializers, `@(posedge/negedge clk)` waits and `$finish`/`$stop` in `initial begin ... end`
+- Mapping testbench signals to DUT top-level input ports through named or positional port connections
+- Automatic adjustment of time step, end time and input stimuli; after synthesis the status bar reports `Applied N testbench stimuli`
+
+Only common static stimulus patterns are parsed; full behavioral testbench code such as tasks, classes, loops and complex conditionals is not executed. Use explicit `#delay` assignments for complex stimuli or edit inputs manually in the waveform/schematic.
 
 ## Synthesis templates and Yosys scripts
 

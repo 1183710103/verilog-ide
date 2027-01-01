@@ -465,3 +465,57 @@ export function isInsideCommentOrString(text: string, offset: number) {
   }
   return block || string;
 }
+
+export interface ModuleInterface {
+  name: string;
+  ports: { name: string; direction: 'input' | 'output' | 'inout' | ''; declaration: string }[];
+}
+
+function matchingParen(text: string, open: number) {
+  let depth = 0;
+  for (let index = open; index < text.length; index++) {
+    if (text[index] === '(') depth++;
+    else if (text[index] === ')') {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+/** Extracts module names and their port order for instantiation completion. */
+export function extractModuleInterfaces(source: string): ModuleInterface[] {
+  const text = stripComments(source);
+  const modules: ModuleInterface[] = [];
+  for (const match of text.matchAll(/\bmodule\s+(?:automatic\s+|static\s+)?([A-Za-z_][\w$]*)/g)) {
+    const name = match[1];
+    let cursor = match.index! + match[0].length;
+    while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+    if (text[cursor] === '#') {
+      const paramOpen = text.indexOf('(', cursor);
+      const paramClose = paramOpen >= 0 ? matchingParen(text, paramOpen) : -1;
+      if (paramClose >= 0) cursor = paramClose + 1;
+    }
+    const open = text.indexOf('(', cursor);
+    if (open < 0) { modules.push({ name, ports: [] }); continue; }
+    const close = matchingParen(text, open);
+    if (close < 0) { modules.push({ name, ports: [] }); continue; }
+    const header = text.slice(open + 1, close);
+    const ports: ModuleInterface['ports'] = [];
+    let direction: ModuleInterface['ports'][number]['direction'] = '';
+    for (const rawPart of topLevelSplit(header)) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      const eq = part.indexOf('=');
+      const declaration = (eq >= 0 ? part.slice(0, eq) : part).trim();
+      const dirMatch = /\b(input|output|inout)\b/.exec(declaration);
+      if (dirMatch) direction = dirMatch[1] as 'input' | 'output' | 'inout';
+      const words = declaration.replace(/\[[^\]]*\]/g, ' ').match(/[A-Za-z_][\w$]*/g) ?? [];
+      const ignore = new Set(['input', 'output', 'inout', 'wire', 'reg', 'logic', 'bit', 'signed', 'unsigned', 'var', 'const', 'tri', 'integer', 'int', 'byte', 'shortint', 'longint', 'type']);
+      const portName = [...words].reverse().find(word => !ignore.has(word));
+      if (portName) ports.push({ name: portName, direction, declaration: declaration.replace(/\s+/g, ' ') });
+    }
+    modules.push({ name, ports });
+  }
+  return modules;
+}

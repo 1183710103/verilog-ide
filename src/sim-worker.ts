@@ -18,6 +18,7 @@ type Mutation =
   | { type: 'delays'; values: Record<string, number> }
   | { type: 'clock'; id: string; period?: number }
   | { type: 'timing'; timing: Timing; resetInputs: boolean }
+  | { type: 'stimulus'; events: { id: string; time: number; value: Vector }[] }
   | { type: 'vcd'; end: number; stepPs: number };
 export type Request = { version: number; view: View; mutation?: Mutation };
 export interface Frame {
@@ -177,6 +178,7 @@ worker.onmessage = ({ data }: MessageEvent<Request>) => {
       case 'delays': simulation?.setDelays(command.values); break;
       case 'clock': simulation?.setClock(command.id, command.period); break;
       case 'timing': simulation?.setTiming(command.timing, command.resetInputs); break;
+      case 'stimulus': for (const event of command.events) simulation?.edit(event.id, event.time, event.value, 'end'); break;
     }
     schedule();
   } catch (error) {

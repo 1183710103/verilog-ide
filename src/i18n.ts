@@ -374,6 +374,7 @@ const messages = {
   synthInputsChanged: ["综合期间源码或设置已修改，请重新综合。", "Sources or settings changed during synthesis. Run synthesis again."],
   synthFailed: ["综合失败，请查看诊断与日志。", "Synthesis failed. See Diagnostics & logs."],
   synthDone: ["综合完成 · {count} 个元件", "Synthesis complete · Components: {count}"],
+  synthDoneTb: ["综合完成 · {count} 个元件 · 已应用测试平台激励 {events} 项", "Synthesis complete · Components: {count} · Applied {events} testbench stimuli"],
   clock: ["时钟", "Clock"],
   input: ["输入", "Input"],
   output: ["输出", "Output"],

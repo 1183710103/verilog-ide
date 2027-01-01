@@ -20,7 +20,8 @@ import { bindModulePath, createTab, fileKind, moduleRanges } from './source-edit
 import { formatVerilog } from './formatter';
 import { isTestbenchSource } from './testbench';
 import { detectTopModules } from './top-module';
-import { extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
+import { parseTestbenchPlan, simulateClockEdges, type DutPort, type StimulusEvent } from './testbench-sim';
+import { extractModuleInterfaces, extractVerilogSymbols, isInsideCommentOrString, verilogDirectives, verilogKeywords, verilogSnippets, verilogSystemTasks } from './verilog-support';
 import { quickFixesFor } from './quick-fixes';
 import { bindSynthesisSettings } from './synthesis-settings';
 import { bindWorkspace } from './workspace';
@@ -176,6 +177,14 @@ monaco.languages.registerCompletionItemProvider('verilog', {
     const includeSystem = !prefix || prefix.startsWith('$');
     const includeDirectives = !prefix || prefix.startsWith('`');
     const includeLanguage = !prefix || !prefix.startsWith('$') && !prefix.startsWith('`');
+    const sensitivityContext = /@\s*\([^)]*$/.test(before);
+    const inModuleName = /^\s*(?:module|macromodule)\s+[A-Za-z_]\w*$/.test(before);
+    const interfaceMap = new Map<string, ReturnType<typeof extractModuleInterfaces>[number]>();
+    if (includeLanguage) {
+      for (const file of files.values()) {
+        for (const item of extractModuleInterfaces(file.model.getValue())) interfaceMap.set(item.name, item);
+      }
+    }
 
     if (includeLanguage) {
       const symbols = new Map<string, ReturnType<typeof extractVerilogSymbols>[number]>();
@@ -194,14 +203,31 @@ monaco.languages.registerCompletionItemProvider('verilog', {
           range,
         });
       }
-      for (const symbol of symbols.values()) {
+      if (!inModuleName) for (const symbol of symbols.values()) {
         if (!['module', 'interface', 'package', 'program', 'class'].includes(symbol.kind)) continue;
-        add({
-          label: symbol.name, kind: completionKinds[symbol.kind] ?? monaco.languages.CompletionItemKind.Module,
-          insertText: symbol.name, detail: symbol.detail, sortText: '1_' + symbol.name,
-          documentation: { value: '```verilog\n' + symbol.detail + '\n```' },
-          range,
-        });
+        const iface = interfaceMap.get(symbol.name);
+        if (iface && iface.ports.length) {
+          const instance = 'u_' + symbol.name.replace(/\W/g, '_');
+          const connections = iface.ports.map((port, index) =>
+            `    .${port.name}(\${${index + 2}})${index < iface.ports.length - 1 ? ',' : ''}`).join('\n');
+          add({
+            label: symbol.name, kind: completionKinds[symbol.kind] ?? monaco.languages.CompletionItemKind.Module,
+            insertText: `${symbol.name} \${1:${instance}} (\n${connections}\n);\${0}`,
+            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+            filterText: symbol.name,
+            detail: `Instantiate ${symbol.name} (${iface.ports.map(port => port.name).join(', ')})`,
+            sortText: '1_' + symbol.name,
+            documentation: { value: '```verilog\n' + symbol.detail + '\n```\n\nPorts: ' + iface.ports.map(port => (port.direction ? port.direction + ' ' : '') + port.name).join(', ') },
+            range,
+          });
+        } else {
+          add({
+            label: symbol.name, kind: completionKinds[symbol.kind] ?? monaco.languages.CompletionItemKind.Module,
+            insertText: symbol.name, detail: symbol.detail, sortText: '1_' + symbol.name,
+            documentation: { value: '```verilog\n' + symbol.detail + '\n```' },
+            range,
+          });
+        }
       }
       for (const snippet of verilogSnippets) {
         add({
@@ -212,10 +238,13 @@ monaco.languages.registerCompletionItemProvider('verilog', {
           range,
         });
       }
+      const alwaysPrefix = /\balways_$/.test(before);
       for (const keyword of verilogKeywords) {
+        if (alwaysPrefix && !['always_ff', 'always_comb', 'always_latch'].includes(keyword.word) && !['ff', 'comb', 'latch'].includes(keyword.word)) continue;
+        const priority = sensitivityContext && (keyword.word === 'posedge' || keyword.word === 'negedge') ? '0_' : '3_';
         add({
           label: keyword.word, kind: monaco.languages.CompletionItemKind.Keyword,
-          insertText: keyword.word, detail: 'Verilog keyword', sortText: '3_' + keyword.word,
+          insertText: keyword.word, detail: 'Verilog keyword', sortText: priority + keyword.word,
           documentation: { value: keyword.description }, range,
         });
       }
@@ -301,6 +330,15 @@ monaco.languages.registerDocumentFormattingEditProvider('verilog', {
     const formatted = formatVerilog(model.getValue());
     if (formatted === model.getValue()) return [];
     return [{ range: model.getFullModelRange(), text: formatted }];
+  },
+});
+monaco.languages.registerDocumentRangeFormattingEditProvider('verilog', {
+  provideDocumentRangeFormattingEdits(model, range) {
+    if (range.isEmpty()) return [];
+    const selected = model.getValueInRange(range);
+    const formatted = formatVerilog(selected);
+    if (formatted === selected) return [];
+    return [{ range, text: formatted }];
   },
 });
 
@@ -826,6 +864,80 @@ function resolvedDesignTop() {
 function currentSynthesisOptions(extra: Partial<BuildOptions> = {}): BuildOptions {
   return { ...settings.options, ...extra, top: resolvedDesignTop() ?? '' };
 }
+function gcd(a: number, b: number): number {
+  a = Math.abs(Math.round(a)); b = Math.abs(Math.round(b));
+  while (b) [a, b] = [b, a % b];
+  return a || 1;
+}
+function prepareTestbenchStimulus(target: Design, designTop: string) {
+  const info = detectedTops(enabledFiles());
+  if (!info.testbenchModules.length || !info.testbenchTop) return undefined;
+  const tbFile = enabledFiles().find(file => moduleRanges(file.model.getValue()).some(range => range.name === info.testbenchTop));
+  if (!tbFile) return undefined;
+  const rootScope = target.scopes.find(scope => scope.id === target.root);
+  const rootSignals = (rootScope?.signalIds ?? [])
+    .map(id => target.signals.find(signal => signal.id === id))
+    .filter((signal): signal is Signal => !!signal?.direction);
+  const ports: DutPort[] = rootSignals.map(signal => ({ name: signal.name, direction: signal.direction!, width: signal.width }));
+  if (!ports.some(port => port.direction === 'input')) return undefined;
+  const plan = parseTestbenchPlan(tbFile.model.getValue(), designTop, ports);
+  if (!plan.events.length && !plan.clocks.length && plan.finishTimePs === undefined) return undefined;
+  const signalByPort = new Map(rootSignals.map(signal => [signal.name, signal]));
+  const clockSignals = new Set<string>();
+  for (const clock of plan.clocks) {
+    const signal = signalByPort.get(clock.port);
+    if (signal?.clock) clockSignals.add(clock.port);
+  }
+  const halfPeriods = plan.clocks.filter(clock => !clockSignals.has(clock.port) || true).map(clock => clock.halfPeriodPs).filter(value => value > 0);
+  const minHalf = halfPeriods.length ? Math.min(...halfPeriods) : 0;
+  const maxEventPs = plan.events.reduce((max, event) => Math.max(max, event.timePs), 0);
+  const horizonPs = plan.finishTimePs !== undefined
+    ? plan.finishTimePs
+    : (minHalf ? Math.max(maxEventPs + minHalf * 8, minHalf * 16) : Math.max(maxEventPs + 1000, 1000));
+  const timePoints = [Math.floor(stepPs), ...plan.events.map(event => event.timePs), horizonPs, ...plan.clocks.flatMap(clock => [clock.halfPeriodPs, clock.periodPs])];
+  let nextStep = timePoints.reduce((value, point) => gcd(value, point), 0);
+  if (!Number.isFinite(nextStep) || nextStep < 1) nextStep = 1;
+  if (horizonPs / nextStep > 100_000) nextStep = Math.max(nextStep, Math.ceil(horizonPs / 100_000));
+  const oldStep = stepPs;
+  const oldPeriod = period;
+  const nextEnd = Math.min(100_000, Math.max(1, Math.ceil(horizonPs / nextStep)));
+  let clockPeriodTicks: number | undefined;
+  if (clockSignals.size) {
+    const clock = plan.clocks.find(item => clockSignals.has(item.port))!;
+    let ticks = Math.max(2, Math.round(clock.periodPs / nextStep));
+    if (ticks % 2) ticks++;
+    clockPeriodTicks = ticks;
+  }
+  const compiledEvents: { id: string; time: number; value: Vector }[] = [];
+  const pushEvent = (port: string, timePs: number, value: Vector) => {
+    if (timePs > horizonPs + 1) return;
+    const signal = signalByPort.get(port);
+    if (!signal || signal.clock || !signal.bits || signal.direction !== 'input') return;
+    const tick = Math.max(0, Math.min(nextEnd, Math.round(timePs / nextStep)));
+    compiledEvents.push({ id: signal.id, time: tick, value: value.length === signal.width ? value : value.slice(0, signal.width).concat(Array(Math.max(0, signal.width - value.length)).fill('0')) });
+  };
+  for (const event of plan.events) pushEvent(event.port, event.timePs, event.value);
+  for (const clock of plan.clocks) {
+    if (clockSignals.has(clock.port)) continue;
+    pushEvent(clock.port, 0, clock.initial);
+  }
+  for (const event of simulateClockEdges(plan, horizonPs)) pushEvent(event.port, event.timePs, event.value);
+  const unique = new Map<string, { id: string; time: number; value: Vector }>();
+  for (const event of compiledEvents.sort((a, b) => a.time - b.time)) unique.set(`${event.id}@${event.time}`, event);
+  const events = [...unique.values()];
+  if (!events.length && !clockPeriodTicks) return undefined;
+  stepPs = nextStep;
+  end = nextEnd;
+  period = clockPeriodTicks ?? Math.max(2, Math.ceil(oldPeriod * oldStep / nextStep / 2) * 2);
+  period = Math.min(period, end);
+  if (period % 2) period++;
+  if (period < 2) period = 2;
+  input('step-size').value = String(stepPs);
+  input('period').value = String(Math.round(period * stepPs / 1000 * 1000) / 1000);
+  input('end').value = String(Math.round(end * stepPs / 1000 * 1000) / 1000);
+  return { events, count: events.length + (clockPeriodTicks ? 1 : 0) };
+}
+
 async function synthesize(images?: BuildOptions['images']) {
   if (!enabledFiles().length) { status(message('allFilesExcluded'), true); return; }
   if (!synthesisFiles().length) {
@@ -866,6 +978,7 @@ async function synthesize(images?: BuildOptions['images']) {
       return;
     }
     const nextDesign = compile(result.netlist, result.top, result.sourceNetlist);
+    const tbStimulus = prepareTestbenchStimulus(nextDesign, result.top);
     const sameTop = nextDesign.root === design?.root && !simulationError;
     stop();
     design = nextDesign;
@@ -919,7 +1032,8 @@ async function synthesize(images?: BuildOptions['images']) {
       if (cellDelays.size) request({ type: 'delays', values: Object.fromEntries(cellDelays) });
       for (const [id, value] of clockOverrides) request({ type: 'clock', id, period: value });
     }
-    status(message('synthDone', { count: design.cells.length }));
+    if (tbStimulus?.events.length) request({ type: 'stimulus', events: tbStimulus.events });
+    status(tbStimulus ? message('synthDoneTb', { count: design.cells.length, events: tbStimulus.count }) : message('synthDone', { count: design.cells.length }));
   } catch (error) {
     if (synthesisQueued) return;
     const detail = errorMessage(error);

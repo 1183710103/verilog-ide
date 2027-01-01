@@ -2184,10 +2184,11 @@ endmodule`);
   await wait("document.getElementById('lint-status').classList.contains('passed') && !document.getElementById('problem-count').textContent", 'fixed warning removed');
   console.log('OK diagnostic counts, source navigation, tab switching, raw output, resize and collapse');
   const folder = await mkdtemp(resolve('.test-output', 'open-folder-'));
-  const folderFiles = [join(folder, 'project_top.sv'), join(folder, 'rtl', 'project_unit.v')];
+  const folderFiles = [join(folder, 'tb_project.sv'), join(folder, 'project_top.sv'), join(folder, 'rtl', 'project_unit.v')];
   await mkdir(join(folder, 'rtl'));
-  await writeFile(folderFiles[0], 'module project_top(input logic a, output logic y); assign y = a; endmodule\n');
-  await writeFile(folderFiles[1], 'module project_unit; endmodule\n');
+  await writeFile(folderFiles[0], '`timescale 1ns/1ps\nmodule tb_project;\n  logic a;\n  wire y;\n  project_top dut(.a(a), .y(y));\n  initial begin\n    a = 0;\n    #20 a = 1;\n    #20 $finish;\n  end\nendmodule\n');
+  await writeFile(folderFiles[1], 'module project_top(input logic a, output logic y); assign y = a; endmodule\n');
+  await writeFile(folderFiles[2], 'module project_unit; endmodule\n');
   ipcMain.removeHandler('openFolder');
   ipcMain.handle('openFolder', async () => ({
     sources: await Promise.all(folderFiles.map(async (path, index) => ({
@@ -2198,14 +2199,14 @@ endmodule`);
   await click('open-folder');
   await wait("document.querySelector('#tabs').textContent.includes('project_top.sv') && document.getElementById('source-filename').textContent === 'project_unit.v'", 'open folder adds HDL files');
   assert.equal(await value('source-module'), 'project_unit');
-  assert(await evaluate("!document.getElementById('file-tree').hidden && document.querySelectorAll('#tree-list .tree-row[data-kind=file]').length === 2"), 'open folder shows project tree');
+  assert(await evaluate("!document.getElementById('file-tree').hidden && document.querySelectorAll('#tree-list .tree-row[data-kind=file]').length === 3 && document.querySelector('#tree-list .tree-row[data-kind=file] input:disabled') !== null"), 'open folder shows project tree and auto-excludes testbench');
   await evaluate("[...document.querySelectorAll('#tree-list .tree-row')].find(row => row.textContent.includes('project_unit.v')).querySelector('input').click()");
   await wait("document.querySelector('#tree-list .tree-excluded')?.textContent === 'project_unit.v'", 'tree checkbox excludes file from build');
   await click('settings');
   await editField('top', 'project_top');
   await click('settings-save');
   await click('synthesize');
-  await wait("!document.getElementById('synthesize').disabled && document.querySelector('#schematic svg[aria-label=project_top]') && document.getElementById('status').textContent.includes('综合完成')", 'synthesize enabled project files');
+  await wait("!document.getElementById('synthesize').disabled && document.querySelector('#schematic svg[aria-label=project_top]') && document.getElementById('status').textContent.includes('已应用测试平台激励') && document.getElementById('total-time').textContent.includes('40')", 'synthesize enabled project files with testbench stimuli');
   await evaluate(`(() => {
     window.__vcdBlob = null; window.__vcdName = '';
     const original = URL.createObjectURL;

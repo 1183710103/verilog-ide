@@ -44,8 +44,8 @@
 
 - `Ctrl+P` 快速打开文件，`Ctrl+Shift+F` 在当前打开的文件中搜索内容，`F12` 跳转到光标所在模块的定义。搜索结果可直接点击跳转到对应行列。
 - 编辑器标题栏显示当前文件和模块，`F12` 跳转、诊断跳转和项目搜索共用同一套位置恢复。
-- 支持 Verilog/SystemVerilog 代码格式化：按 `Shift+Alt+F`，或在编辑器右键菜单选择「格式化文档」。格式化会按 `module`、`begin/end`、`case`、`generate`、`function/task` 等结构缩进，整理端口列表和跨行括号，并保留注释、字符串、预处理器指令以及 Windows CRLF 换行。
-- 输入时提供上下文代码补全：Verilog/SystemVerilog 关键字、常用系统任务和函数（`$display`、`$clog2`、`$readmemh` 等）、编译指令、模块、端口、信号、参数、枚举成员和函数/任务；`module`、`always_ff`、`always_comb`、`case`、`generate`、`testbench` 等可直接插入代码模板。`$` 和 `` ` `` 会触发对应类别的提示。
+- 支持 Verilog/SystemVerilog 代码格式化：按 `Shift+Alt+F`，或在编辑器右键菜单选择「格式化文档 / 格式化选定内容」。格式化会按 `module`、`begin/end`、`case`、`generate`、`function/task` 等结构缩进，整理端口列表和跨行括号，规范化逗号、分号、赋值、比较、逻辑和算术运算符以及 `if (`、`always @`、`) begin` 等关键字间距，并保留注释、字符串、预处理器指令以及 Windows CRLF 换行。
+- 输入时提供上下文代码补全：Verilog/SystemVerilog 关键字、常用系统任务和函数（`$display`、`$clog2`、`$readmemh` 等）、编译指令、模块、端口、信号、参数、枚举成员和函数/任务；`module`、`always_ff`、`always_comb`、`case`、`generate`、`testbench` 等可直接插入代码模板。`$` 和 `` ` `` 会触发对应类别的提示。补全模块名时会根据该模块端口列表生成命名端口例化模板；`@(...)` 内优先提示 `posedge`/`negedge`，输入 `always_` 时优先提示 `always_ff`/`always_comb`/`always_latch`。
 - 悬停在关键字、系统任务或声明上可查看说明与签名；输入系统任务括号或逗号时显示参数签名提示。
 - 日志面板支持按文本筛选和导出当前日志；波形面板的导出按钮可将当前设计在仿真时长内的所有信号导出为 VCD 文件。
 
@@ -56,6 +56,18 @@
 - Windows 使用 `Ctrl` 快捷键（例如 `Ctrl+O`、`Ctrl+S`、`Ctrl+P`、`Ctrl+Shift+F`），格式化快捷键为 `Shift+Alt+F`。
 - 项目配置文件 `.verilog-ide.json` 位于项目根目录，可随项目一起提交；删除该文件只会丢失项目级排除列表和设置，不会修改 HDL 源文件。
 - 导出的 VCD 文件名会过滤 Windows 不允许的字符，换行格式按源文件原有 CRLF/LF 保留。
+
+### 测试平台仿真激励
+
+点击「综合」时，程序除了自动排除 testbench 文件参与综合和 lint，还会尝试从工程中已打开的 testbench 提取激励并应用到内置仿真器：
+
+- 支持 `` `timescale `` 时间单位
+- 识别 `always #5 clk = ~clk;`、`forever #5 clk = ~clk;`、`always begin #5 clk=0; #5 clk=1; end` 等常见时钟写法，并设置对应时钟周期
+- 解析 `initial begin ... end` 中的 `#延时` 赋值、阻塞/非阻塞赋值、声明初始值、`@(posedge/negedge clk)` 边沿等待和 `$finish`/`$stop`
+- 根据 DUT 例化的命名端口或位置端口连接，把 testbench 信号映射到设计顶层输入端口
+- 自动调整仿真步长、结束时间和输入激励；综合完成后状态栏显示「已应用测试平台激励 N 项」，无需手动逐个翻转输入
+
+当前只静态解析常见 testbench 输入激励写法，不执行完整的行为级 testbench 代码（例如任务、类、循环和复杂条件分支）。复杂 testbench 可以使用普通的 `#延时` 赋值或手动在波形/电路图中编辑输入。
 
 ### 综合模板和 Yosys 脚本
 
