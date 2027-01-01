@@ -1,8 +1,8 @@
 import { bindLintSettings } from './lint-settings';
 import { bindTabs } from './tabs';
-import { t, translate, type MessageKey } from './i18n';
+import { t } from './i18n';
 import { scriptProblem, synthesisScript } from './synthesis-script';
-import type { BuildOptions, ExternalTools } from './protocol';
+import type { BuildOptions } from './protocol';
 
 type Mode = BuildOptions['mode'];
 type Template = NonNullable<BuildOptions['template']>;
@@ -44,20 +44,9 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
       includes: lines('includes'), defines: lines('defines'), parameters: lines('parameters'),
     };
   }
-  function readTools() {
-    return {
-      iverilogBin: input('iverilog-bin').value.trim(),
-      vivadoBin: input('vivado-bin').value.trim(),
-      vivadoPart: input('vivado-part').value.trim(),
-      sdcFile: input('sdc-file').value.trim(),
-      simTop: input('sim-top').value.trim(),
-    };
-  }
-
   // The two schematic tabs recall their own last saved template. Drafts never
   // reach a pending lint or synthesis job, even while switching templates.
   let saved = readInputs();
-  let savedTools = readTools();
   const selected: Record<Mode, Template> = { rtl: 'rtl', gate: 'gate' };
   const profiles = new Map<Template, Profile>();
   const drafts = new Map<Template, Profile>();
@@ -136,14 +125,12 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
     const changed = lint.save();
     if (changed === 'invalid') return false;
     const next = readInputs();
-    const nextTools = readTools();
     current.script = script.value;
     const previous = profile(selected[getMode()]);
     selected[current.mode] = current.template;
     profiles.set(current.template, { ...current });
-    if (JSON.stringify([next, current, nextTools]) !== JSON.stringify([saved, previous, savedTools])) {
+    if (JSON.stringify([next, current]) !== JSON.stringify([saved, previous])) {
       saved = next;
-      savedTools = nextTools;
       onChange(current.mode);
     } else if (changed === 'changed') onLintChange();
   };
@@ -151,59 +138,10 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
     const path = await window.desktop.directory();
     if (path && dialog.open) area('includes').value = [...lines('includes'), path].join('\n');
   };
-  for (const [buttonId, fieldId] of [['pick-iverilog-bin', 'iverilog-bin'], ['pick-vivado-bin', 'vivado-bin']] as const) {
-    document.getElementById(buttonId)!.onclick = async () => {
-      const path = await window.desktop.directory();
-      if (path && dialog.open) input(fieldId).value = path;
-    };
-  }
-  document.getElementById('pick-sdc')!.onclick = async () => {
-    const path = await window.desktop.pickFile(['sdc', 'xdc', 'tcl']);
-    if (path && dialog.open) input('sdc-file').value = path;
-  };
-  const toolNames: Record<string, MessageKey> = {
-    yosys: 'toolYosys', slang: 'toolSlang', iverilog: 'toolIverilog', vvp: 'toolVvp',
-    vivado: 'toolVivado', xvlog: 'toolXvlog', xelab: 'toolXelab', xsim: 'toolXsim',
-  };
-  const validateButton = document.getElementById('validate-tools') as HTMLButtonElement;
-  const checkStatus = document.getElementById('tool-check-status')!;
-  const checkResults = document.getElementById('tool-check-results')!;
-  validateButton.onclick = async () => {
-    validateButton.disabled = true;
-    checkStatus.className = '';
-    checkStatus.textContent = t('validatingTools');
-    checkResults.replaceChildren();
-    try {
-      const result = await window.desktop.validateTools({ iverilogBin: input('iverilog-bin').value.trim(), vivadoBin: input('vivado-bin').value.trim() });
-      checkStatus.className = result.ok ? 'ok' : 'error';
-      checkStatus.textContent = t(result.ok ? 'toolCheckAllOk' : 'toolCheckSomeFailed');
-      checkResults.replaceChildren(...result.items.map(item => {
-        const row = document.createElement('li');
-        row.className = item.ok ? 'ok' : 'fail';
-        const name = document.createElement('strong');
-        name.textContent = t(toolNames[item.id] ?? 'toolYosys');
-        const state = document.createElement('span');
-        state.className = 'tool-state';
-        state.textContent = t(item.ok ? 'toolStatusOk' : 'toolStatusFailed');
-        const detail = document.createElement('small');
-        const reason = item.ok ? item.version : (item.error === 'missing' ? t('toolMissing') : item.error === 'notFound' ? t('toolNotFound') : t('toolFailed')) + (item.detail ? ' · ' + item.detail : '');
-        detail.textContent = [item.path, reason].filter(Boolean).join('  ·  ');
-        row.append(name, state, detail);
-        return row;
-      }));
-    } catch (error) {
-      checkStatus.className = 'error';
-      checkStatus.textContent = translate(error instanceof Error ? error.message : String(error));
-    } finally {
-      validateButton.disabled = false;
-    }
-  };
-
   document.getElementById('settings')!.onclick = () => {
     standard.value = saved.standard;
     input('top').value = saved.top;
     for (const id of ['includes', 'defines', 'parameters'] as const) area(id).value = saved[id].join('\n');
-    for (const [id, value] of [['iverilog-bin', savedTools.iverilogBin], ['vivado-bin', savedTools.vivadoBin], ['vivado-part', savedTools.vivadoPart], ['sdc-file', savedTools.sdcFile], ['sim-top', savedTools.simTop]] as const) input(id).value = value;
     lint.open();
     activate('general');
     drafts.clear();
@@ -228,28 +166,17 @@ export function bindSynthesisSettings(getMode: () => Mode, onChange: (mode: Mode
     get options(): BuildOptions { return { ...saved, ...profile(selected[getMode()]) }; },
     get lint() { return lint.config; },
     get liveLint() { return lint.live; },
-    get tools(): ExternalTools { return { iverilogBin: savedTools.iverilogBin, vivadoBin: savedTools.vivadoBin }; },
-    get vivadoTools() { return { ...savedTools }; },
     resetProjectFields() {
       saved = { ...saved, top: '', includes: [], defines: [], parameters: [] };
     },
     serialize() {
-      return { inputs: saved, selected: { ...selected }, profiles: Object.fromEntries(profiles), lint: lint.serialize(), tools: savedTools };
+      return { inputs: saved, selected: { ...selected }, profiles: Object.fromEntries(profiles), lint: lint.serialize() };
     },
     restore(value: unknown) {
-      const state = value as { inputs?: unknown; selected?: Record<Mode, Template>; profiles?: Record<string, unknown>; lint?: unknown; tools?: Record<string, unknown> } | undefined;
+      const state = value as { inputs?: unknown; selected?: Record<Mode, Template>; profiles?: Record<string, unknown>; lint?: unknown } | undefined;
       if (!state) return false;
       let changed = false;
       if (validInputs(state.inputs)) { saved = structuredClone(state.inputs); changed = true; }
-      if (state.tools) {
-        const valid = (key: keyof typeof savedTools, value: unknown) => typeof value === 'string' && value.length < 1024;
-        const next = { ...savedTools };
-        let toolsChanged = false;
-        for (const key of ['iverilogBin', 'vivadoBin', 'vivadoPart', 'sdcFile', 'simTop'] as const) {
-          if (valid(key, state.tools[key])) { next[key] = state.tools[key] as string; toolsChanged = true; }
-        }
-        if (toolsChanged) { savedTools = next; changed = true; }
-      }
       if (state.selected) for (const mode of ['rtl', 'gate'] as const) {
         const name = state.selected[mode];
         if (templates.includes(name)) selected[mode] = name;

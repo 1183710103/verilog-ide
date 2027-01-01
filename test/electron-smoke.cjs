@@ -695,9 +695,7 @@ app.whenReady().then(async () => {
   await evaluate("document.getElementById('show-signals').focus()");
   await moveTab('Right', 'show-parts');
   await moveTab('Left', 'show-signals');
-  await moveTab('Left', 'show-debug');
   await moveTab('Left', 'show-memory');
-  await moveTab('Right', 'show-debug');
   await moveTab('Right', 'show-signals');
   assert(await evaluate("document.querySelector('#step path').getAttribute('d') !== document.querySelector('#cycle path').getAttribute('d')"), 'distinct step and cycle icons');
   assert(await evaluate(`[...document.querySelectorAll('#signals .signal-row')].every(row => {
@@ -2226,99 +2224,15 @@ endmodule`);
   await wait("document.querySelector('.suggest-widget')?.textContent.includes('always_ff')", 'Verilog completion suggestions appear');
   await key('Escape');
   console.log('OK Verilog completion suggests always_ff');
-  ipcMain.removeHandler('testbench');
-  ipcMain.handle('testbench', async () => ({ ok: true, log: '[iverilog] fake\nsim-ok', command: '' }));
-  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=testbench]').click()");
-  await evaluate("document.getElementById('tb-top').value='project_top'; document.getElementById('tb-run').click()");
-  await wait("document.getElementById('tb-output').textContent.includes('sim-ok')", 'testbench dialog output');
-  await evaluate("document.getElementById('tb-close').click()");
-  ipcMain.removeHandler('testbench');
-  ipcMain.handle('testbench', async () => ({
-    ok: true, log: '[iverilog] fake\nsim-ok', command: '', vcdFileName: 'external.vcd',
-    vcd: ['$timescale 1ns $end', '$scope module tb $end', '$var wire 1 ! clk $end', '$var wire 4 " count [3:0] $end',
-      '$upscope $end', '$enddefinitions $end', '$dumpvars', '0!', 'b0000 "', '$end', '#5', '1!', '#10', '0!', 'b1010 "'].join('\n'),
-  }));
-  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=testbench]').click()");
-  await evaluate("document.getElementById('tb-top').value='project_top'; document.getElementById('tb-run').click()");
-  await wait("!document.getElementById('testbench-dialog').open && document.getElementById('workspace').dataset.editor === 'split' && document.querySelector('.watch-name')?.textContent.includes('clk') && document.getElementById('status').textContent.includes('external.vcd')", 'testbench simulation jumps to VCD waveform');
-  assert(await evaluate("[...document.querySelectorAll('.watch-name')].some(node => node.textContent.includes('clk') && node.title === 'tb.clk')"), 'waveform watch names are short with full path in title');
-  console.log('OK testbench simulation jumps directly to built-in waveform viewer');
-  await evaluate("document.querySelector('.monaco-editor textarea').focus()");
-  await key('F9');
-  await wait("!!document.querySelector('.breakpoint-glyph')", 'F9 adds editor breakpoint glyph');
-  await key('F9');
-  await wait("!document.querySelector('.breakpoint-glyph')", 'F9 removes editor breakpoint glyph');
-  await key('F9');
-  await wait("!!document.querySelector('.breakpoint-glyph')", 'editor breakpoint can be added again');
-  await evaluate("(() => { const backend = document.getElementById('simulator-backend'); backend.value='iverilog'; backend.dispatchEvent(new Event('change')); document.getElementById('synthesize').click(); })()");
-  await wait("document.getElementById('status').textContent.includes('external.vcd') && !!document.querySelector('#schematic svg[aria-label=project_top]') && document.querySelector('.watch-name')?.textContent.includes('clk') && document.getElementById('signals').textContent.includes('VCD') && !document.getElementById('synthesize').disabled", 'unified external backend synth keeps schematic and waveform');
-  await evaluate("(() => { const backend = document.getElementById('simulator-backend'); backend.value='internal'; backend.dispatchEvent(new Event('change')); })()");
-  console.log('OK top simulator selector runs external backend while keeping schematic and waveform');
-  ipcMain.removeHandler('vivado');
-  ipcMain.handle('vivado', async () => ({
-    ok: true, log: 'vivado ok', utilization: '| Slice LUTs | 12 |', timing: '| WNS(ns) |',
-    summary: { luts: 12, registers: 7, bram: 1, wns: -0.1, clockPeriod: 10, fmax: 99 },
-    netlist: 'module project_top(input wire a, output wire y); assign y = a; endmodule', netlistName: 'project_top-vivado.v',
-  }));
-  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=vivado]').click()");
-  assert(await evaluate("document.getElementById('vivado-part-field').list?.id === 'vivado-part-list' && [...document.getElementById('vivado-part-list').options].some(option => option.value === 'xc7a35tcpg236-1')"), 'Vivado part candidate list is available');
-  await evaluate("document.getElementById('vivado-top').value='project_top'; document.getElementById('vivado-part-field').value='xc7a35tcpg236-1'; document.getElementById('vivado-run').click()");
-  await wait("document.getElementById('vivado-summary').textContent.includes('99') && !document.getElementById('vivado-save-netlist').hidden", 'Vivado summary and netlist button');
   ipcMain.removeHandler('saveText');
   ipcMain.handle('saveText', async () => 'C:\\tmp\\saved.v');
-  await evaluate("document.getElementById('vivado-save-netlist').click()");
-  await wait("document.getElementById('status').textContent.includes('saved.v')", 'save Vivado netlist');
-  await evaluate("document.getElementById('vivado-show-netlist').click()");
-  await wait("document.getElementById('status').textContent.includes('project_top-vivado.v') && !!document.querySelector('#schematic svg')", 'show Vivado netlist in schematic');
-  ipcMain.removeHandler('vivadoDebugStart');
-  ipcMain.handle('vivadoDebugStart', async () => ({ ok: true, sessionId: 'debug-session', log: '[xsim] debug started' }));
-  ipcMain.removeHandler('vivadoDebugCommand');
-  ipcMain.handle('vivadoDebugCommand', async (_event, _session, command) => {
-    if (command.type === 'time') return { ok: true, log: '', value: '10 ns' };
-    if (command.type === 'getValue') return { ok: true, log: '', value: '1' };
-    if (command.type === 'getValues') return { ok: true, log: '', value: command.paths.map(() => '1').join('|') };
-    if (command.type === 'listSignals') return { ok: true, log: '', value: '/tb/clk|/tb/dut/q' };
-    if (command.type === 'run') return { ok: true, log: 'breakpoint hit at project_top.sv:1', value: '' };
-    if (command.type === 'addBreakpoint') return { ok: true, log: 'breakpoint added', value: '' };
-    if (command.type === 'step') return { ok: true, log: 'stepped', value: '' };
-    return { ok: true, log: command.type, value: '' };
-  });
-  ipcMain.removeHandler('vivadoDebugStop');
-  ipcMain.handle('vivadoDebugStop', async () => undefined);
-  await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=debug]').click()");
-  await wait("document.querySelectorAll('#debug-bps li').length >= 1", 'editor breakpoint appears in debug dialog');
-  assert(await evaluate("document.getElementById('debug-top').tagName === 'SELECT' && document.getElementById('debug-top').options.length >= 2 && [...document.getElementById('debug-top').options].some(option => option.value === 'project_top')"), 'debug top module dropdown is populated');
-  await evaluate("document.getElementById('debug-top').value='project_top'; document.getElementById('debug-bp-file').value='C:/tmp/tb.sv'; document.getElementById('debug-bp-line').value='12'; document.getElementById('debug-bp-add').click(); document.getElementById('debug-start').click()");
-  await wait("document.getElementById('debug-output').textContent.includes('debug started') && !document.getElementById('debug-run').disabled", 'Vivado debug session starts');
-  await evaluate("document.getElementById('debug-run').click()");
-  await wait("document.getElementById('debug-output').textContent.includes('breakpoint hit') && document.getElementById('debug-time').textContent.includes('10')", 'Vivado debug run and current time');
-  await wait("document.getElementById('source-filename').textContent === 'project_top.sv'", 'breakpoint hit jumps editor to source line');
-  await evaluate("document.getElementById('debug-signal-path').value='/tb/dut/q'; document.getElementById('debug-add-watch').click()");
-  await wait(`document.querySelector('#debug-watch-values [data-path="/tb/dut/q"]')?.textContent === '1' && [...document.querySelectorAll('.watch-name')].some(node => node.title === '/tb/dut/q')`, 'Vivado debug live signal value and waveform update');
-  await evaluate("document.getElementById('debug-step').click()");
-  await wait("document.getElementById('debug-output').textContent.includes('stepped') && !document.getElementById('debug-stop').disabled", 'Vivado debug step');
-  await evaluate("document.getElementById('debug-stop').click()");
-  await wait("document.getElementById('debug-output').textContent.includes('stopped') || document.getElementById('debug-output').textContent.includes('结束')", 'Vivado debug stop');
-  console.log('OK Vivado netlist is displayed in the schematic and breakpoint debug UI works');
-  ipcMain.removeHandler('validateTools');
-  ipcMain.handle('validateTools', async (_event, options) => ({
-    ok: true,
-    items: ['yosys', 'slang', 'iverilog', 'vvp', 'vivado', 'xvlog', 'xelab', 'xsim'].map(id => ({
-      id, group: id === 'yosys' || id === 'slang' ? 'builtin' : ['iverilog', 'vvp'].includes(id) ? 'iverilog' : 'vivado',
-      ok: true, path: options.iverilogBin || 'yosys', version: id + ' 1.0',
-    })),
-  }));
-  await evaluate("document.getElementById('settings').click(); document.getElementById('inputs-tab').click(); document.getElementById('validate-tools').click()");
-  await wait("document.getElementById('tool-check-status').textContent.includes('可用') && document.querySelectorAll('#tool-check-results li.ok').length === 8", 'tool validation results');
-  await evaluate("document.getElementById('settings-cancel').click()");
-  console.log('OK tool configuration validation UI works');
   ipcMain.removeHandler('hdl');
   ipcMain.handle('hdl', async (_event, _sources, options) => options.exportNetlist ? {
     ok: true, log: '', diagnostics: [], top: 'project_top', netlistText: 'module project_top; endmodule',
   } : { ok: false, log: '', diagnostics: [] });
   await evaluate("document.getElementById('file-menu-button').click(); document.querySelector('#file-menu [data-action=export-verilog]').click()");
   await wait("document.getElementById('status').textContent.includes('saved.v')", 'export netlist saves file');
-  console.log('OK testbench, Vivado report dialogs and netlist export work');
+  console.log('OK netlist export saves file');
   clearTimeout(timeout);
   console.log('OK Electron UI: editor, live lint, synthesis, schematic input, stepping and historical edit');
   app.exit();

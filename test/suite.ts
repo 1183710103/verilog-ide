@@ -7,12 +7,8 @@ import { readFolder } from '../src/folder';
 import { formatVerilog } from '../src/formatter';
 import { extractVerilogSymbols, isInsideCommentOrString, verilogKeywords, verilogSnippets, verilogSystemTasks } from '../src/verilog-support';
 import { quickFixesFor } from '../src/quick-fixes';
-import { parseSdcClockPeriod, parseTiming, parseUtilization, summarizeVivado } from '../src/vivado-report';
-import { detectNetlistTop, xilinxStubVerilog } from '../src/netlist-import';
-import { parseVcd } from '../src/vcd';
 import { isTestbenchSource } from '../src/testbench';
 import { detectTopModules } from '../src/top-module';
-import { debugCommandBody, startVivadoDebug, stopVivadoDebug, vivadoDebugCommand } from '../src/vivado-debug';
 import { chmod } from 'node:fs/promises';
 import { checkStorage, type Memory } from '../src/memory';
 import { parseWords, importWords, exportWords } from '../src/memory-file';
@@ -21,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hdlJob, importNetlistJob, testbenchJob, validateToolsJob, vivadoJob } from '../src/backend';
+import { hdlJob } from '../src/backend';
 import { scriptProblem, synthesisScript } from '../src/synthesis-script';
 import { compile, formatValue, parseValue } from '../src/design';
 import { Simulation } from '../src/simulation';
@@ -91,89 +87,6 @@ await test('testbench detection excludes tb files from built-in synthesis but ke
   assert.equal(isTestbenchSource('rom.v', 'module rom; reg [7:0] mem [0:3]; initial $readmemh("data.hex", mem); endmodule'), false);
 });
 
-await test('VCD parser handles timescale, hierarchy, dumpvars, vectors and scalar changes', () => {
-  const vcd = [
-    '$timescale 1ns $end',
-    '$scope module tb $end',
-    '$var wire 1 ! clk $end',
-    '$var wire 4 " count [3:0] $end',
-    '$upscope $end',
-    '$enddefinitions $end',
-    '$dumpvars',
-    '0!',
-    'b0000 "',
-    '$end',
-    '#5',
-    '1!',
-    '#10',
-    '0!',
-    'b1010 "',
-    '#15',
-    '1!',
-    'b1x0z "',
-  ].join('\n');
-  const parsed = parseVcd(vcd);
-  assert.equal(parsed.timescalePs, 1000);
-  assert.equal(parsed.endTime, 15);
-  assert.deepEqual(parsed.signals.map(signal => signal.name), ['tb.clk', 'tb.count']);
-  const clock = parsed.signals[0];
-  assert.deepEqual(clock.changes.map(change => [change.time, change.value.join('')]), [[0, '0'], [5, '1'], [10, '0'], [15, '1']]);
-  const count = parsed.signals[1];
-  assert.deepEqual(count.changes[1], { time: 10, value: ['0', '1', '0', '1'] });
-  assert.deepEqual(count.changes[2].value, ['z', '0', 'x', '1']);
-  const empty = parseVcd('$timescale 100ps $end\n$scope module top $end\n$var wire 1 a sig $end\n$upscope $end\n$enddefinitions $end\n');
-  assert.equal(empty.timescalePs, 100);
-  assert.equal(empty.signals[0].changes[0].value[0], 'x');
-});
-
-await test('Vivado primitives convert to blackbox stubs and imported netlists display and simulate', async () => {
-  const netlist = [
-    'module top(input wire a, input wire b, input wire clk, output wire y, output wire q);',
-    '  wire l;',
-    "  LUT2 #(.INIT(4'h8)) lut0 (.I0(a), .I1(b), .O(l));",
-    "  FDRE #(.INIT(1'b0), .IS_C_INVERTED(1'b0)) ff0 (.C(clk), .CE(1'b1), .R(1'b0), .D(l), .Q(q));",
-    '  assign y = l;',
-    'endmodule',
-  ].join('\n');
-  const stubs = xilinxStubVerilog(netlist);
-  assert.match(stubs, /module LUT2 #\(\s*parameter \[3:0\] INIT/);
-  assert.match(stubs, /module FDRE #\(/);
-  assert.match(stubs, /output Q/);
-  assert.equal(detectNetlistTop(netlist, 'top'), 'top');
-  assert.equal(detectNetlistTop('module a; endmodule\nmodule b; endmodule\n'), 'a');
-  const imported = await importNetlistJob(netlist, 'top', 'top.v');
-  assert(imported.ok, imported.log);
-  assert.equal(imported.top, 'top');
-  const design = compile(imported.netlist!, imported.top!, imported.sourceNetlist);
-  assert(design.cells.some(part => part.type === 'LUT2'));
-  assert(design.cells.some(part => part.type === 'FDRE'));
-  const sim = new Simulation(design, { period: 20, end: 100 });
-  sim.setDelays(Object.fromEntries(design.cells.map(part => [part.type, 0])));
-  const sig = (name: string) => design.signals.find(signal => signal.name === name)!;
-  sim.edit(sig('a').id, 0, ['0'], 'end');
-  sim.edit(sig('b').id, 0, ['0'], 'end');
-  sim.advance(5);
-  assert.equal(formatValue(sim.value(sig('y').bits!, 5), 'bin'), '0');
-  sim.edit(sig('a').id, 6, ['1'], 'end');
-  sim.edit(sig('b').id, 6, ['1'], 'end');
-  sim.advance(10);
-  assert.equal(formatValue(sim.value(sig('y').bits!, 10), 'bin'), '1');
-  const relativeByPath = new Map([['C:/proj/tb.sv', 'src/C_/proj/tb.sv']]);
-  const session = { breakpoints: 1, relativeByPath };
-  assert.equal(debugCommandBody(session, { type: 'addBreakpoint', file: 'C:\\proj\\tb.sv', line: 12, condition: 'a == 1' }),
-    'add_bp -condition {a == 1} {src/C_/proj/tb.sv} 12');
-  assert.equal(debugCommandBody(session, { type: 'addBreakpoint', file: 'tb.sv', line: 3 }), 'add_bp {src/C_/proj/tb.sv} 3');
-  assert.equal(debugCommandBody(session, { type: 'run' }), 'run');
-  assert.equal(debugCommandBody({ ...session, breakpoints: 0 }, { type: 'run' }), 'run all');
-  assert.equal(debugCommandBody(session, { type: 'run', time: '100ns' }), 'run 100ns');
-  assert.equal(debugCommandBody(session, { type: 'step' }), 'step');
-  assert.equal(debugCommandBody(session, { type: 'restart' }), 'restart');
-  assert.equal(debugCommandBody(session, { type: 'getValue', path: '/tb/dut/q' }), 'get_value {/tb/dut/q}');
-  assert.match(debugCommandBody(session, { type: 'getValues', paths: ['/tb/clk', '/tb/q'] }), /get_value/);
-  assert.match(debugCommandBody(session, { type: 'getValues', paths: ['/tb/clk', '/tb/q'] }), /join \$__vals "\|"/);
-  assert.equal(debugCommandBody(session, { type: 'listSignals' }), 'join [get_objects -r *] "|"');
-});
-
 await test('netlist export returns Verilog and JSON and synthesis abort is reported as cancelled', async () => {
   const design = source('module top(input logic a, output logic y); assign y = a; endmodule\n');
   const json = await hdlJob([design], { ...options, exportNetlist: 'json' }, false);
@@ -207,181 +120,6 @@ await test('quick fixes generate actionable edits for common Verilog diagnostics
   assert.equal(declareFix[0]?.titleKey, 'quickFixDeclare');
   assert.equal(declareFix[0]?.titleValues?.name, 'y');
   assert.match(declareFix[0]?.edits[0].text ?? '', /logic y;/);
-});
-
-await test('Vivado reports summarize utilization, timing and SDC clock period', () => {
-  const utilization = [
-    '+-------------------------+------+-------+------------+-----------+-------+',
-    '|         Site Type       | Used | Fixed | Prohibited | Available | Util% |',
-    '+-------------------------+------+-------+------------+-----------+-------+',
-    '| Slice LUTs              |  123 |     0 |          0 |     20800 |  0.59 |',
-    '|   LUT as Logic          |  100 |     0 |          0 |     20800 |  0.48 |',
-    '| Slice Registers         |   45 |     0 |          0 |     41600 |  0.11 |',
-    '| Block RAM Tile          |    1 |     0 |          0 |        50 |  2.00 |',
-    '| DSPs                    |    2 |     0 |          0 |        90 |  2.22 |',
-    '+-------------------------+------+-------+------------+-----------+-------+',
-  ].join('\n');
-  const timing = [
-    '+--------------+--------------+--------------+----------------+',
-    '| WNS(ns)      | TNS(ns)      | WHS(ns)      | THS(ns)        |',
-    '|    -0.250    |   -1.500     |    0.120     |    0.000       |',
-    '+--------------+--------------+--------------+----------------+',
-  ].join('\n');
-  const summary = summarizeVivado(utilization, timing, 'create_clock -period 10.000 [get_ports clk]');
-  assert.equal(summary.luts, 123);
-  assert.equal(summary.registers, 45);
-  assert.equal(summary.brams, 1);
-  assert.equal(summary.dsps, 2);
-  assert.equal(summary.wns, -0.25);
-  assert.equal(summary.tns, -1.5);
-  assert.equal(summary.clockPeriod, 10);
-  assert(summary.fmax! > 97 && summary.fmax! < 98);
-  assert.equal(parseSdcClockPeriod('create_clock -name clk -period 8 [get_ports clk]'), 8);
-  assert.equal(parseUtilization(utilization).rows.length, 5);
-  assert.equal(parseTiming(timing).whs, 0.12);
-});
-
-if (process.platform !== 'win32') await test('tool validation checks built-in, Icarus and Vivado executables', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'validate tools '));
-  try {
-    const oss = join(root, 'oss');
-    const iverilogBin = join(root, 'iverilog');
-    const vivadoBin = join(root, 'vivado');
-    for (const directory of [join(oss, 'bin'), iverilogBin, vivadoBin]) await mkdir(directory, { recursive: true });
-    const script = (name: string) => `#!/bin/sh\necho "${name} version 1.0"\nexit 0\n`;
-    for (const name of ['yosys', 'slang']) {
-      await writeFile(join(oss, 'bin', name), script(name));
-      await chmod(join(oss, 'bin', name), 0o755);
-    }
-    for (const name of ['iverilog', 'vvp']) {
-      await writeFile(join(iverilogBin, name), script(name));
-      await chmod(join(iverilogBin, name), 0o755);
-    }
-    for (const name of ['vivado', 'xvlog', 'xelab', 'xsim']) {
-      await writeFile(join(vivadoBin, name), script(name));
-      await chmod(join(vivadoBin, name), 0o755);
-    }
-    const result = await validateToolsJob({ iverilogBin, vivadoBin }, oss);
-    assert.equal(result.items.length, 8);
-    assert(result.ok, JSON.stringify(result.items));
-    assert.equal(result.items.find(item => item.id === 'yosys')?.version, 'yosys version 1.0');
-    assert.equal(result.items.find(item => item.id === 'xsim')?.ok, true);
-    const missing = await validateToolsJob({ iverilogBin: join(root, 'nope'), vivadoBin: join(root, 'nope2') }, oss);
-    assert.equal(missing.ok, false);
-    assert.equal(missing.items.find(item => item.id === 'iverilog')?.error, 'missing');
-    assert.equal(missing.items.find(item => item.id === 'vivado')?.error, 'missing');
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-if (process.platform !== 'win32') await test('Vivado interactive debug session sends Tcl commands and reads responses', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'vivado debug '));
-  try {
-    const bin = join(root, 'bin');
-    await mkdir(bin);
-    for (const name of ['xvlog', 'xelab']) {
-      await writeFile(join(bin, name), '#!/bin/sh\necho "' + name + ' ok"\nexit 0\n');
-      await chmod(join(bin, name), 0o755);
-    }
-    await writeFile(join(bin, 'xsim'), `#!/usr/bin/env node
-const readline = require('node:readline');
-let currentId = '0';
-const rl = readline.createInterface({ input: process.stdin });
-rl.on('line', line => {
-  if (line.includes('puts "__IDE_BOOT__"')) { process.stdout.write('__IDE_BOOT__\\n'); return; }
-  const begin = /puts "(__IDE_BEGIN_(\\d+)__)"/.exec(line);
-  if (begin) { currentId = begin[2]; process.stdout.write(begin[1] + '\\n'); return; }
-  const body = /set __ide_rc \\[catch \\{(.*)\\} __ide_res\\]/.exec(line);
-  if (body) {
-    let result = '';
-    if (body[1].includes('current_time')) result = '123';
-    else if (body[1].includes('get_value')) result = '1';
-    else if (body[1].includes('add_bp')) result = 'bp-0';
-    else if (body[1].includes('run')) result = 'breakpoint hit';
-    process.stdout.write('__IDE_RC_' + currentId + '__0\\n__IDE_RES_' + currentId + '__' + result + '\\n');
-    return;
-  }
-  if (line.includes('puts "__IDE_END_')) { process.stdout.write('__IDE_END_' + currentId + '__\\n'); return; }
-  if (line.trim() === 'quit') process.exit(0);
-});
-`);
-    await chmod(join(bin, 'xsim'), 0o755);
-    const sources = [{ id: 'tb', name: 'tb.sv', path: join(root, 'tb.sv'), text: 'module tb; endmodule\n' }];
-    const started = await startVivadoDebug(sources, { top: 'tb', standard: '1800-2017', includes: [], defines: [], tools: { vivadoBin: bin }, timeoutMs: 5000 });
-    assert(started.ok && started.sessionId, started.log);
-    const id = started.sessionId!;
-    const added = await vivadoDebugCommand(id, { type: 'addBreakpoint', file: join(root, 'tb.sv'), line: 1 });
-    assert(added.ok);
-    const run = await vivadoDebugCommand(id, { type: 'run' });
-    assert(run.ok && run.value === 'breakpoint hit');
-    const time = await vivadoDebugCommand(id, { type: 'time' });
-    assert.equal(time.value, '123');
-    const value = await vivadoDebugCommand(id, { type: 'getValue', path: '/tb/q' });
-    assert.equal(value.value, '1');
-    await stopVivadoDebug(id);
-    const after = await vivadoDebugCommand(id, { type: 'time' });
-    assert.equal(after.ok, false);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-if (process.platform !== 'win32') await test('Icarus testbench and Vivado job runners invoke configured bin directories and cancel', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'external tools '));
-  try {
-    const iverilogBin = join(root, 'iverilog-bin');
-    const vivadoBin = join(root, 'vivado-bin');
-    await mkdir(iverilogBin);
-    await mkdir(vivadoBin);
-    await writeFile(join(iverilogBin, 'iverilog'), '#!/bin/sh\nfor last; do :; done\nprintf "module tb; initial begin $display(\\"sim-ok\\"); $finish; end endmodule\\n" > sim.vvp\nexit 0\n');
-    await writeFile(join(iverilogBin, 'vvp'), '#!/bin/sh\necho "sim-ok $*"\nexit 0\n');
-    await chmod(join(iverilogBin, 'iverilog'), 0o755);
-    await chmod(join(iverilogBin, 'vvp'), 0o755);
-    const sources = [{ id: 'tb', name: 'tb.sv', text: 'module tb; initial begin $display("sim-ok"); $finish; end endmodule\n' }];
-    const tb = await testbenchJob(sources, {
-      backend: 'iverilog', top: 'tb', standard: '1800-2017', includes: [], defines: [], parameters: [], plusargs: ['TEST=1'], timeoutMs: 5000,
-      tools: { iverilogBin },
-    });
-    assert(tb.ok, tb.log);
-    assert.match(tb.log, /sim-ok .*\+TEST=1/);
-    assert.match(tb.log, /\[iverilog\]/);
-    const vivadoScript = [
-      '#!/bin/sh',
-      'cat > utilization.rpt <<\'EOF\'',
-      '| Slice LUTs | 12 | 0 | 0 | 100 | 12.0 |',
-      '| Slice Registers | 7 | 0 | 0 | 200 | 3.5 |',
-      'EOF',
-      'cat > timing.rpt <<\'EOF\'',
-      '| WNS(ns) | TNS(ns) | WHS(ns) | THS(ns) |',
-      '| -0.100 | 0.000 | 0.050 | 0.000 |',
-      'EOF',
-      'echo "module tb; endmodule" > netlist.v',
-      'exit 0',
-    ].join('\n');
-    await writeFile(join(vivadoBin, 'vivado'), vivadoScript);
-    await chmod(join(vivadoBin, 'vivado'), 0o755);
-    const sdc = join(root, 'constraints.sdc');
-    await writeFile(sdc, 'create_clock -period 10 [get_ports clk]\n');
-    const vivado = await vivadoJob(sources, {
-      top: 'tb', part: 'xc7a35tcpg236-1', sdc, standard: '1800-2017', includes: [], defines: [],
-      tools: { vivadoBin }, timeoutMs: 5000,
-    });
-    assert(vivado.ok, vivado.log);
-    assert.equal(vivado.summary?.luts, 12);
-    assert.equal(vivado.summary?.registers, 7);
-    assert.equal(vivado.summary?.wns, -0.1);
-    assert.equal(vivado.summary?.clockPeriod, 10);
-    assert.match(vivado.netlist ?? '', /module tb/);
-    assert.match(vivado.log, /synth_design -top \{tb\} -part \{xc7a35tcpg236-1\}/);
-    const missing = await vivadoJob(sources, {
-      top: 'tb', part: '', standard: '1800-2017', includes: [], defines: [], tools: { vivadoBin }, timeoutMs: 5000,
-    });
-    assert.equal(missing.ok, false);
-    assert.equal(missing.logMessage?.key, 'missingVivadoPart');
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });
 
 await test('Verilog formatter indents modules, port lists, blocks, case and generate constructs', () => {

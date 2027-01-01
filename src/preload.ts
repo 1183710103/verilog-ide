@@ -19,15 +19,6 @@ const desktop: Desktop = {
   pathForFile: file => webUtils.getPathForFile(file),
   hdl: (sources, options, lint, jobId) => ipcRenderer.invoke('hdl', sources, options, lint, jobId),
   cancelJob: jobId => ipcRenderer.invoke('cancelJob', jobId),
-  testbench: (sources, options, jobId) => ipcRenderer.invoke('testbench', sources, options, jobId),
-  vivado: (sources, options, jobId) => ipcRenderer.invoke('vivado', sources, options, jobId),
   saveText: (name, text) => ipcRenderer.invoke('saveText', name, text),
-  pickFile: extensions => ipcRenderer.invoke('pickFile', extensions),
-  importNetlist: (netlistText, top, fileName, jobId) => ipcRenderer.invoke('importNetlist', netlistText, top, fileName, jobId),
-  vivadoDebugStart: (sources, options) => ipcRenderer.invoke('vivadoDebugStart', sources, options),
-  vivadoDebugCommand: (sessionId, command) => ipcRenderer.invoke('vivadoDebugCommand', sessionId, command),
-  vivadoDebugStop: sessionId => ipcRenderer.invoke('vivadoDebugStop', sessionId),
-  validateTools: (options, jobId) => ipcRenderer.invoke('validateTools', options, jobId),
-  readText: path => ipcRenderer.invoke('readText', path),
 };
 contextBridge.exposeInMainWorld('desktop', desktop);

@@ -3,8 +3,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hdlJob, importNetlistJob, testbenchJob, validateToolsJob, vivadoJob } from './backend';
-import { startVivadoDebug, stopVivadoDebug, vivadoDebugCommand } from './vivado-debug';
+import { hdlJob } from './backend';
 import { hdlExtensions, isHdlFile, readFolder, readSource } from './folder';
 import type { Desktop, FileStat, OpenResult, ProjectConfig, Source } from './protocol';
 
@@ -200,26 +199,11 @@ function openWorkbench() {
   });
   message('hdl', (sources, options, lint, jobId) => runCancellable(jobId, signal => hdlJob(sources, options, lint, join(process.resourcesPath, 'toolchain'), signal)));
   message('cancelJob', async jobId => { activeJobs.get(jobId)?.abort(); });
-  message('testbench', (sources, options, jobId) => runCancellable(jobId, signal => testbenchJob(sources, options, signal)));
-  message('vivado', (sources, options, jobId) => runCancellable(jobId, signal => vivadoJob(sources, options, signal)));
   message('saveText', async (name, text) => {
     const { filePath } = await dialog.showSaveDialog(window, { defaultPath: name });
     if (!filePath) return undefined;
     await writeFile(filePath, text, 'utf8');
     return filePath;
-  });
-  message('importNetlist', (netlistText, top, fileName, jobId) => runCancellable(jobId, signal => importNetlistJob(netlistText, top, fileName, join(process.resourcesPath, 'toolchain'), signal)));
-  message('vivadoDebugStart', (sources, options) => startVivadoDebug(sources, options));
-  message('vivadoDebugCommand', (sessionId, command) => vivadoDebugCommand(sessionId, command));
-  message('vivadoDebugStop', sessionId => stopVivadoDebug(sessionId));
-  message('validateTools', (options, jobId) => runCancellable(jobId, signal => validateToolsJob(options, join(process.resourcesPath, 'toolchain'), signal)));
-  message('readText', path => readFile(path, 'utf8'));
-  message('pickFile', async extensions => {
-    const chosen = await dialog.showOpenDialog(window, {
-      properties: ['openFile'],
-      filters: extensions?.length ? [{ name: 'Files', extensions }] : undefined,
-    });
-    return chosen.filePaths[0];
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());

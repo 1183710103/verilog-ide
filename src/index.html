@@ -15,11 +15,6 @@
         <path d="M9 2v2.5M15 2v2.5M9 19.5V22M15 19.5V22M2 9h2.5M2 15h2.5M19.5 9H22M19.5 15H22"/>
       </svg>Verilog IDE
     </div>
-    <select id="simulator-backend" data-i18n-title="simulatorBackend" data-i18n-aria-label="simulatorBackend">
-      <option value="internal" data-i18n="simulatorInternal"></option>
-      <option value="iverilog" data-i18n="simulatorIcarus"></option>
-      <option value="vivado" data-i18n="simulatorVivado"></option>
-    </select>
     <div class="transport-slot">
       <section id="transport" class="transport" data-i18n-aria-label="simulationControls" hidden>
         <form id="timing">
@@ -49,11 +44,6 @@
       <button type="button" role="menuitem" data-action="save" data-i18n="save"></button>
       <button type="button" role="menuitem" data-action="save-as" data-i18n="saveAs"></button>
       <hr>
-      <button type="button" role="menuitem" data-action="testbench" data-i18n="runTestbench"></button>
-      <button type="button" role="menuitem" data-action="vivado" data-i18n="vivadoRun"></button>
-      <button type="button" role="menuitem" data-action="open-netlist" data-i18n="openNetlist"></button>
-      <button type="button" role="menuitem" data-action="open-vcd" data-i18n="openVcd"></button>
-      <button type="button" role="menuitem" data-action="debug" data-i18n="vivadoDebug"></button>
       <button type="button" role="menuitem" data-action="export-verilog" data-i18n="exportNetlistVerilog"></button>
       <button type="button" role="menuitem" data-action="export-json" data-i18n="exportNetlistJson"></button>
       <hr>
@@ -203,7 +193,6 @@
                 <button id="show-signals" role="tab" aria-controls="signal-pane" aria-selected="true" data-i18n="signals"></button>
                 <button id="show-parts" role="tab" aria-controls="part-pane" aria-selected="false" tabindex="-1" data-i18n="parts"></button>
                 <button id="show-memory" role="tab" aria-controls="memory-pane" aria-selected="false" tabindex="-1" data-i18n="memories"></button>
-                <button id="show-debug" role="tab" aria-controls="debug-pane" aria-selected="false" tabindex="-1" data-i18n="debugTab"></button>
               </div>
               <output id="inspector-count"></output>
             </div>
@@ -232,48 +221,6 @@
               </div>
             </div>
             <div id="memory-pane" role="tabpanel" aria-labelledby="show-memory" hidden></div>
-            <div id="debug-pane" role="tabpanel" aria-labelledby="show-debug" hidden>
-              <label><span data-i18n="testbenchTop"></span><select id="debug-top" required></select></label>
-              <div class="debug-pane-row">
-                <label><span data-i18n="debugRunTimeShort"></span><input id="debug-run-time" spellcheck="false" placeholder="10ns"></label>
-                <span class="debug-time"><span data-i18n="debugTimeShort"></span><output id="debug-time">—</output></span>
-              </div>
-              <div class="debug-controls">
-                <button type="button" id="debug-start" class="primary" data-i18n="debugStart"></button>
-                <button type="button" id="debug-run" disabled data-i18n="debugRun"></button>
-                <button type="button" id="debug-step" disabled data-i18n="debugStep"></button>
-                <button type="button" id="debug-restart" disabled data-i18n="debugRestart"></button>
-                <button type="button" id="debug-stop" disabled data-i18n="debugStop"></button>
-              </div>
-              <div class="debug-watch-head">
-                <span data-i18n="debugWatchedSignals"></span>
-                <button type="button" id="debug-read-value" disabled data-i18n="debugRefreshValues"></button>
-              </div>
-              <div class="debug-signal-row">
-                <input id="debug-signal-path" list="debug-signal-list" spellcheck="false" data-i18n-placeholder="debugSignalPath">
-                <datalist id="debug-signal-list"></datalist>
-                <button type="button" id="debug-add-watch" data-i18n="debugAddWatch"></button>
-              </div>
-              <div class="debug-watch-table-wrap">
-                <table class="debug-watch-table">
-                  <thead><tr><th data-i18n="signalColumn"></th><th data-i18n="value"></th><th></th></tr></thead>
-                  <tbody id="debug-watch-values"></tbody>
-                </table>
-                <p id="debug-no-watched" data-i18n="debugNoWatched"></p>
-              </div>
-              <div class="debug-bps-head">
-                <span data-i18n="debugBreakpoints"></span>
-                <button type="button" id="debug-bp-clear" data-i18n="debugClearBreakpoints"></button>
-              </div>
-              <ul id="debug-bps" class="debug-bps"></ul>
-              <div class="debug-bp-grid">
-                <label><span data-i18n="debugFile"></span><input id="debug-bp-file" spellcheck="false"></label>
-                <label><span data-i18n="debugLine"></span><input id="debug-bp-line" type="number" min="1" value="1"></label>
-                <label><span data-i18n="debugCondition"></span><input id="debug-bp-condition" spellcheck="false"></label>
-                <button type="button" id="debug-bp-add" data-i18n="debugAddBreakpoint"></button>
-              </div>
-              <pre id="debug-output" class="job-output" tabindex="0"></pre>
-            </div>
           </aside>
         </div>
         <div class="splitter horizontal" id="wave-split" aria-hidden="true"></div>
@@ -349,45 +296,6 @@
     <span id="source-language" hidden></span>
   </footer>
   <div id="signal-menu" class="signal-menu" role="menu" hidden></div>
-  <datalist id="vivado-part-list">
-      <option value="xc7a12tcpg238-1" label="Artix-7"></option>
-      <option value="xc7a35tcpg236-1" label="Artix-7"></option>
-      <option value="xc7a35tcsg324-1" label="Artix-7"></option>
-      <option value="xc7a35tfgg484-1" label="Artix-7"></option>
-      <option value="xc7a50tfgg484-1" label="Artix-7"></option>
-      <option value="xc7a75tfgg484-1" label="Artix-7"></option>
-      <option value="xc7a100tcsg324-1" label="Artix-7"></option>
-      <option value="xc7a100tfgg484-1" label="Artix-7"></option>
-      <option value="xc7a200tsbg484-1" label="Artix-7"></option>
-      <option value="xc7s15ftgb196-1" label="Spartan-7"></option>
-      <option value="xc7s25csga225-1" label="Spartan-7"></option>
-      <option value="xc7s50csga324-1" label="Spartan-7"></option>
-      <option value="xc7s50fgga484-1" label="Spartan-7"></option>
-      <option value="xc7s100fgga676-1" label="Spartan-7"></option>
-      <option value="xc7k70tfbg484-1" label="Kintex-7"></option>
-      <option value="xc7k70tfbg676-1" label="Kintex-7"></option>
-      <option value="xc7k160tffg676-1" label="Kintex-7"></option>
-      <option value="xc7k325tffg900-2" label="Kintex-7"></option>
-      <option value="xc7k410tffg900-2" label="Kintex-7"></option>
-      <option value="xc7z010clg400-1" label="Zynq-7000"></option>
-      <option value="xc7z010clg400-2" label="Zynq-7000"></option>
-      <option value="xc7z020clg400-1" label="Zynq-7000"></option>
-      <option value="xc7z020clg400-2" label="Zynq-7000"></option>
-      <option value="xc7z020clg484-1" label="Zynq-7000"></option>
-      <option value="xc7z035ffg676-2" label="Zynq-7000"></option>
-      <option value="xc7z045ffg900-2" label="Zynq-7000"></option>
-      <option value="xc7z100ffg900-2" label="Zynq-7000"></option>
-      <option value="xc7v585tffg1761-2" label="Virtex-7"></option>
-      <option value="xc7v2000tflg1925-2" label="Virtex-7"></option>
-      <option value="xc7vx485tffg1761-2" label="Virtex-7"></option>
-      <option value="xcku040-ffva1156-2-e" label="UltraScale"></option>
-      <option value="xcku060-ffva1156-2-e" label="UltraScale"></option>
-      <option value="xcku115-flvb2104-2-e" label="UltraScale"></option>
-      <option value="xcku5p-ffvb676-2-e" label="UltraScale+ / Zynq UltraScale+"></option>
-      <option value="xczu3eg-sbva484-1-e" label="UltraScale+ / Zynq UltraScale+"></option>
-      <option value="xczu7ev-ffvc1156-2-e" label="UltraScale+ / Zynq UltraScale+"></option>
-      <option value="xczu9eg-ffvb1156-2-e" label="UltraScale+ / Zynq UltraScale+"></option>
-  </datalist>
   <dialog id="file-dialog" class="tool-dialog" aria-labelledby="file-dialog-title">
     <form method="dialog" id="file-dialog-form">
       <h2 id="file-dialog-title"></h2>
@@ -405,50 +313,6 @@
       <div class="search-bar"><input id="search-input" type="search" spellcheck="false" autocomplete="off"><span id="search-count"></span></div>
       <div id="search-results" role="listbox"></div>
       <div class="dialog-actions"><button type="button" id="search-close" commandfor="search-dialog" command="close" data-i18n="close"></button></div>
-    </form>
-  </dialog>
-  <dialog id="testbench-dialog" class="tool-dialog job-dialog" aria-labelledby="tb-title">
-    <form method="dialog" id="testbench-form">
-      <h2 id="tb-title"><span data-i18n="testbenchTitle"></span></h2>
-      <div class="tool-body job-body">
-        <div class="tool-pair">
-          <label><span data-i18n="testbenchSimulator"></span><select id="tb-backend"><option value="iverilog">Icarus Verilog</option><option value="vivado">Vivado xsim</option></select></label>
-          <label><span data-i18n="testbenchTop"></span><select id="tb-top" required></select></label>
-        </div>
-        <div class="tool-pair">
-          <label><span data-i18n="testbenchPlusargs"></span><input id="tb-plusargs" spellcheck="false" placeholder="+TEST +SEED=1"></label>
-          <label><span data-i18n="testbenchTimeout"></span><input id="tb-timeout" type="number" min="1" max="600" value="30" required></label>
-        </div>
-        <pre id="tb-output" class="job-output" tabindex="0"></pre>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" id="tb-cancel-run" hidden data-i18n="cancel"></button>
-        <button type="button" id="tb-close" commandfor="testbench-dialog" command="close" data-i18n="close"></button>
-        <button type="submit" id="tb-run" class="primary" data-i18n="run"></button>
-      </div>
-    </form>
-  </dialog>
-  <dialog id="vivado-dialog" class="tool-dialog job-dialog" aria-labelledby="vivado-title">
-    <form method="dialog" id="vivado-form">
-      <h2 id="vivado-title"><span data-i18n="vivadoTitle"></span></h2>
-      <div class="tool-body job-body">
-        <div class="tool-pair">
-          <label><span data-i18n="vivadoTop"></span><input id="vivado-top" required pattern="[a-zA-Z0-9_$]+" spellcheck="false"></label>
-          <label><span data-i18n="vivadoPart"></span><input id="vivado-part-field" list="vivado-part-list" required spellcheck="false" autocomplete="off" placeholder="xc7a35tcpg236-1"></label>
-        </div>
-        <label><span data-i18n="sdcFile"></span>
-          <div class="tool-path"><input id="vivado-sdc" spellcheck="false" autocomplete="off"><button type="button" id="vivado-pick-sdc" data-i18n="browse"></button></div>
-        </label>
-        <div class="job-summary" id="vivado-summary" hidden></div>
-        <pre id="vivado-output" class="job-output" tabindex="0"></pre>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" id="vivado-show-netlist" hidden data-i18n="vivadoShowNetlist"></button>
-        <button type="button" id="vivado-save-netlist" hidden data-i18n="saveNetlist"></button>
-        <button type="button" id="vivado-cancel-run" hidden data-i18n="cancel"></button>
-        <button type="button" id="vivado-close" commandfor="vivado-dialog" command="close" data-i18n="close"></button>
-        <button type="submit" id="vivado-run" class="primary" data-i18n="run"></button>
-      </div>
     </form>
   </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
@@ -504,29 +368,6 @@
         <textarea id="includes" rows="4" spellcheck="false" data-i18n-title="includesHint" data-i18n-placeholder="directoryPerLine"></textarea>
         <label data-i18n-title="definesHint"><span data-i18n="macros"></span> <code>-D</code><textarea id="defines" rows="3" spellcheck="false" data-i18n-placeholder="macroExample"></textarea></label>
         <label data-i18n-title="parametersHint"><span data-i18n="parameterOverrides"></span> <code>-G</code><textarea id="parameters" rows="3" spellcheck="false" data-i18n-placeholder="parameterExample"></textarea></label>
-        <div class="external-tools">
-          <h3 data-i18n="externalTools"></h3>
-          <label data-i18n-title="iverilogHint"><span data-i18n="iverilogBin"></span>
-            <div class="tool-path"><input id="iverilog-bin" spellcheck="false" autocomplete="off"><button type="button" id="pick-iverilog-bin" data-i18n="browse"></button></div>
-            <small data-i18n="iverilogHint"></small>
-          </label>
-          <label data-i18n-title="vivadoHint"><span data-i18n="vivadoBin"></span>
-            <div class="tool-path"><input id="vivado-bin" spellcheck="false" autocomplete="off"><button type="button" id="pick-vivado-bin" data-i18n="browse"></button></div>
-            <small data-i18n="vivadoHint"></small>
-          </label>
-          <div class="tool-pair">
-            <label data-i18n-title="vivadoPartHint"><span data-i18n="vivadoPart"></span><input id="vivado-part" list="vivado-part-list" spellcheck="false" autocomplete="off" placeholder="xc7a35tcpg236-1"></label>
-            <label data-i18n-title="sdcHint"><span data-i18n="sdcFile"></span>
-              <div class="tool-path"><input id="sdc-file" spellcheck="false" autocomplete="off"><button type="button" id="pick-sdc" data-i18n="browse"></button></div>
-            </label>
-          </div>
-          <label data-i18n-title="simTopHint"><span data-i18n="simTop"></span><input id="sim-top" spellcheck="false" autocomplete="off" placeholder="tb_counter"></label>
-          <div class="tool-check-row">
-            <button type="button" id="validate-tools" data-i18n="validateTools"></button>
-            <span id="tool-check-status" role="status"></span>
-          </div>
-          <ul id="tool-check-results" class="tool-check-results"></ul>
-        </div>
       </section>
       <section id="lint-settings" role="tabpanel" aria-labelledby="lint-tab" hidden>
         <div class="lint-controls">
